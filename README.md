@@ -48,6 +48,7 @@ Rebuilt hourly May–November and every 3 hours December–April. Hurricane seas
 - **What Is ACE? page** — formula, worked example, NOAA thresholds, an ACE calculator (kt, mph, or km/h), and facts from the site's own data
 - **Similar seasons** — finds the 3 closest historical seasons by ACE accumulated through the same date
 - **Pace rank** — shows where this season ranks among all historical seasons at this same calendar date, alongside the full-season rank
+- **Finished season** — from the end of the season (Nov 30) until the next one starts or gets its first storm, the dashboard shows the last season as complete: full pace curve, final rank, whole-season records and no live-season wording
 - **ACE pace chart** — plots the season's cumulative ACE against historical climatology (mean and 25th/75th percentile band) and last year's pace
 - **On this day in hurricane history** — Season Insights surface the strongest historical storm (by ACE) active on today's calendar date in a past season
 - **NOAA classifications** — Below Normal / Near Normal / Above Normal / Extremely Active
