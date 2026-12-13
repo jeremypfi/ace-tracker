@@ -14,6 +14,22 @@ updates:
     # Without this they would stay at their locked version until a security fix.
     allow:
       - dependency-type: "all"
+    # These versions need Python 3.12, and the lockfiles must work on 3.11.
+    # Offering them makes the whole Dependabot run fail. Remove this list when
+    # 3.11 support is dropped; add a package if it starts failing the same way.
+    ignore:
+      - dependency-name: "contourpy"
+        versions: [">=1.4"]
+      - dependency-name: "networkx"
+        versions: [">=3.7"]
+      - dependency-name: "numpy"
+        versions: [">=2.5"]
+      - dependency-name: "pyproj"
+        versions: [">=3.8"]
+      - dependency-name: "scipy"
+        versions: [">=1.18"]
+      - dependency-name: "xarray"
+        versions: [">=2026.12"]
     labels:
       - "dependencies"
     # Group all non-major updates into one PR to reduce noise
