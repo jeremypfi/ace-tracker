@@ -9,9 +9,9 @@ on:
   # runs under load (in Oct 2026 the old :00 cron ran 3-5 times a day
   # instead of 8, with gaps up to 9 hours).
   # Off-season stays at every 3 hours although twice a day would do: in
-  # Dec 2026 GitHub ran about 2 of the 8 daily slots. Replaying Dec 1-12 with
-  # a 6-hour cron gave gaps of up to 30.7 hours, past the 30-hour alert in
-  # freshness_check.py; every 3 hours gave 26.2.
+  # Dec 2026 GitHub ran about 2 of the 8 daily slots. Replaying Dec 1-12 gave
+  # gaps of up to 26.2 hours. With a 6-hour cron that could reach 30.7, past
+  # the 30-hour alert in freshness_check.py, if GitHub dropped the same slots.
   schedule:
     - cron: '17 * * 5-11 *'
     - cron: '17 */3 * 1-4,12 *'
