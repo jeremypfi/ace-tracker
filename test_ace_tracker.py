@@ -3126,6 +3126,22 @@ class TestOutageNeverPublishes(unittest.TestCase):
                 self.assertTrue(basins['pacific']['preseason'])
                 self.assertIs(basins['pacific']['is_backup_data'], False)
 
+    def test_empty_nhc_listing_is_not_a_quiet_season(self):
+        # NHC's folder can answer normally but list nothing: Tropycal then
+        # loads only finished seasons and raises nothing.
+        storms = [FakeStorm('AL012025', 'ERIN', [
+            (datetime(2025, 8, 1) + timedelta(hours=6 * i), 'TS', 50, 30.0, -50.0) for i in range(4)])]
+        for basin in ('atlantic', 'pacific'):
+            for now, fails in ((datetime(2026, 7, 31, 12), False), (datetime(2026, 8, 15, 12), False),
+                               (datetime(2026, 8, 16, 12), True), (datetime(2026, 10, 11, 15), True),
+                               (datetime(2026, 12, 12, 15), True), (datetime(2026, 12, 31, 23), True)):
+                with self.subTest(basin=basin, now=now), mock.patch.object(ace_data, '_utc_now', return_value=now):
+                    if fails:
+                        with self.assertRaisesRegex(RuntimeError, f'No {basin} systems listed for 2026'):
+                            ace_data.get_current_season(basin, dataset=FakeDataset(storms))
+                    else:
+                        self.assertEqual(ace_data.get_current_season(basin, dataset=FakeDataset(storms))['storms'], {})
+
     def test_smoke_test_floor_on_storm_pages(self):
         import smoke_test
         out = self._build(self.DATES['in season'])

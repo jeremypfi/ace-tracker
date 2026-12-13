@@ -677,6 +677,12 @@ def _get_storm(dataset, storm_id):
     return cache[storm_id]
 
 
+# A year with no system at all by this date (month, day) means NHC's listing
+# came back empty, not a quiet season: since 1991 the latest first system was
+# Jul 31 (Atlantic 2004) and Jul 3 (E/C Pacific 2024), as of Dec 2026.
+FIRST_SYSTEM_DEADLINE = (8, 15)
+
+
 def _has_season(dataset, year):
     """Whether the dataset holds any system (named or not) for `year`; storm
     IDs end in their season. Lets "no storms yet" be told apart from a
@@ -1068,7 +1074,8 @@ def get_current_season(basin_key, dataset=None):
 
     Returns dict with: year, storms (name->ACE), storm_details (name->{ace, max_wind}), total.
     The season is empty only when the data loaded and holds no named storms
-    yet, between the season's start and Nov 30. Any failed read raises.
+    yet, between the season's start and Nov 30. Any failed read raises, and so
+    does a year with no system at all after FIRST_SYSTEM_DEADLINE.
     """
     current_year = _utc_now().year
     today = _utc_now().date()
@@ -1085,6 +1092,9 @@ def get_current_season(basin_key, dataset=None):
             logger.info(f"Fetching current season data via Tropycal...")
             print(f"Fetching current season data via Tropycal...")
             dataset = _build_track_dataset(basin_key)
+
+        if (today.month, today.day) > FIRST_SYSTEM_DEADLINE and not _has_season(dataset, current_year):
+            raise RuntimeError(f"No {basin_key} systems listed for {current_year}: the data is incomplete")
 
         # Load landfall cache for geo fallback results (keyed by storm_id + last track date)
         cs_lf_cache = _load_landfall_cache()

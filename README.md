@@ -209,7 +209,7 @@ Key constants, mostly in `ace_data.py` (`OUTPUT_FOLDER` is the one exception —
 ## Troubleshooting
 
 **Script can't fetch data**
-The run stops with an error and writes no pages, at any time of year. There is no fallback data: on aceofcanes.com the last good version stays up, and the next scheduled run tries again. The publish step also refuses a build with fewer than 1,000 storm pages. A quiet preseason, when the data loads but no storm has formed yet, publishes normally.
+The run stops with an error and writes no pages, at any time of year. There is no fallback data: on aceofcanes.com the last good version stays up, and the next scheduled run tries again. The publish step also refuses a build with fewer than 1,000 storm pages. A quiet preseason, when the data loads but no storm has formed yet, publishes normally; after August 15, a year with no system at all counts as missing data.
 
 **Landfall cache miss on first CI run**
 The `landfall_cache.json` is built on the first run and cached by GitHub Actions. The first run after a fresh clone will geocode all historical storms (~1 min extra). Every subsequent run reads from cache.
