@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from email.utils import format_datetime
 from xml.sax.saxutils import escape
 
-from ace_data import SITE_URL
+from ace_data import SITE_URL, season_years_label
 from ace_storm_pages import storm_page_url
 
 API_V1_PATH = 'api/v1/season.json'
@@ -101,6 +101,7 @@ def build_rss(payloads, generated_at=None):
     now = _utc(generated_at)
     entries = []
     for p in payloads:
+        so_far = '' if p.get('season_over') else ' so far'
         for s in p['storms']:
             pub = _storm_pub_date(s, p['year'], now)
             status = 'Active' if s['is_active'] else 'Inactive'
@@ -111,7 +112,7 @@ def build_rss(payloads, generated_at=None):
             else:
                 lf = '; no landfall'
             desc = (f"{status}. Peak intensity {wind}. {s['ace']:.1f} ACE, "
-                    f"{s['pct_of_season']:.0f}% of the {p['basin_name']} season so far "
+                    f"{s['pct_of_season']:.0f}% of the {p['basin_name']} season{so_far} "
                     f"({p['ace_total']:.1f} ACE total, {p['classification']}){lf}.")
             entries.append((pub, s['ace'], {
                 'title': f"{s['name']} ({p['basin_name']} {p['year']})",
@@ -131,7 +132,7 @@ def build_rss(payloads, generated_at=None):
         f"      <description>{escape(e['desc'])}</description>\n"
         '    </item>\n'
         for _, _, e in entries[:FEED_ITEM_LIMIT])
-    year = max((p['year'] for p in payloads), default=now.year)
+    year = season_years_label(payloads) or now.year
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">\n'

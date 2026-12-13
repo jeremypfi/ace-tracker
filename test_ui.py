@@ -21,6 +21,7 @@ import threading
 import time
 import unittest
 import urllib.parse
+from datetime import datetime
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -175,6 +176,35 @@ class TestDashboardTabs(UITestCase):
         expect(page.locator('#pacific')).to_be_visible()
         expect(page.locator('#trbtn-simon')).to_have_attribute('aria-expanded', 'true')
         self.assert_map_drawn('simon')
+
+
+class TestFinishedSeason(UITestCase):
+    """The dashboard on 2027-01-02, still showing 2026, now finished."""
+
+    @classmethod
+    def setUpClass(cls):
+        ui_fixture_site.build(os.path.join(_site.name, 'jan'), quiet=True, now=datetime(2027, 1, 2, 15))
+
+    def test_pace_chart_shows_the_whole_finished_season(self):
+        page = self.open('jan/index.html')
+        page.wait_for_function('() => _paceCharts.atlantic')
+        self.assertEqual(page.inner_text('#pace-todate-atlantic'), '13.1')
+        self.assertEqual(page.inner_text('#pace-normal-atlantic'), page.evaluate(
+            'ACE_PACE.atlantic.average_total.toFixed(1)'))
+        lines = page.evaluate("""() => _paceCharts.atlantic.data.datasets.filter(d => d.line)
+                                       .map(d => [d.label, d.data.length, d.data.includes(null)])""")
+        days = page.evaluate('ACE_PACE.atlantic.day_labels.length')
+        self.assertEqual(lines, [['2025 season', days, False], ['2026 season', days, False]])
+
+    def test_theme_toggle_recolors_both_season_lines(self):
+        page = self.open('jan/index.html', color_scheme='dark')
+        page.wait_for_function('() => _paceCharts.atlantic')
+        colors = "() => _paceCharts.atlantic.data.datasets.filter(d => d.line).map(d => d.borderColor)"
+        before = page.evaluate(colors)
+        page.click('#themeBtn')
+        after = page.evaluate(colors)
+        self.assertEqual(after, page.evaluate('[_paceColors().last, _paceColors().accent]'))
+        self.assertNotEqual(before, after)
 
 
 class TestTrackMaps(UITestCase):

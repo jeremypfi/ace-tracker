@@ -102,8 +102,11 @@ def render_share_card(payloads, generated_at=None):
 
     left = 500
     _spaced(draw, (left, 52), 'ACE OF CANES', _font(22, bold=True), ACCENT, 5)
-    year = max((p['year'] for p in payloads), default=as_of.year)
-    draw.text((left, 90), f'{year} Hurricane Season', font=_font(46, bold=True), fill=TEXT)
+    years = {p['year'] for p in payloads} or {as_of.year}
+    # Late May: the Pacific's new season has begun, the Atlantic still shows
+    # last year's. Each row then names its own season.
+    mixed = len(years) > 1
+    draw.text((left, 90), 'Hurricane Season ACE' if mixed else f'{max(years)} Hurricane Season', font=_font(46, bold=True), fill=TEXT)
 
     rows = _content(payloads, as_of)
     row_h = 150
@@ -112,7 +115,8 @@ def render_share_card(payloads, generated_at=None):
         y = top + i * row_h
         color = ACCENT_BY_BASIN.get(row['basin_key'], ACCENT)
         draw.rounded_rectangle((left, y + 6, left + 8, y + row_h - 34), radius=4, fill=color)
-        _spaced(draw, (left + 28, y), SHORT_NAME.get(row['basin_key'], row['basin_key'].upper()),
+        name = SHORT_NAME.get(row['basin_key'], row['basin_key'].upper())
+        _spaced(draw, (left + 28, y), f"{name} {row['year']}" if mixed else name,
                 _font(24, bold=True), MUTED, 3)
         draw.text((left + 26, y + 28), row['ace'], font=_font(78, bold=True), fill=color)
         ace_w = draw.textlength(row['ace'], font=_font(78, bold=True))
