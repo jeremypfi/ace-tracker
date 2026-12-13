@@ -157,11 +157,12 @@ def fake_urlopen(req, timeout=None, **_):
     raise urllib.error.URLError(f'offline fixture build: {url}')
 
 
-def build(out_dir, quiet=False, now=None, extra_storms=None, card_cache=None):
+def build(out_dir, quiet=False, now=None, extra_storms=None, card_cache=None, data_error=()):
     """`now` moves the frozen clock and `extra_storms` ({basin: [FakeStorm]})
     adds storms, for rollover tests (#158). `card_cache` is a folder for
     finished-season cards shared between builds (off by default, so nothing
-    is written outside OUT_DIR). The defaults build the site the browser
+    is written outside OUT_DIR). `data_error` names basins whose NOAA data
+    fails to load, for outage tests. The defaults build the site the browser
     tests expect."""
     out_dir = os.path.abspath(out_dir)
     shutil.rmtree(out_dir, ignore_errors=True)
@@ -174,6 +175,11 @@ def build(out_dir, quiet=False, now=None, extra_storms=None, card_cache=None):
     datasets = {b: FakeDataset(historical_storms(b) + current[b] + extra_storms.get(b, []))
                 for b in ('atlantic', 'pacific')}
 
+    def dataset(basin_key):
+        if basin_key in data_error:
+            raise OSError(f'NOAA unreachable ({basin_key})')
+        return datasets[basin_key]
+
     with ExitStack() as stack:
         patch = lambda *a, **k: stack.enter_context(mock.patch.object(*a, **k))
         if now:
@@ -184,7 +190,7 @@ def build(out_dir, quiet=False, now=None, extra_storms=None, card_cache=None):
         # Backstop for anything that opens a socket without urlopen.
         patch(socket.socket, 'connect', side_effect=OSError('offline fixture build'))
         for module in (ace_data, ace_tracker):  # ace_tracker imports it by name
-            patch(module, '_build_track_dataset', side_effect=lambda b: datasets[b])
+            patch(module, '_build_track_dataset', side_effect=dataset)
         patch(ace_data, '_load_landfall_cache', return_value={})
         patch(ace_data, '_save_landfall_cache')
         patch(ace_data, 'get_landfall_locations',

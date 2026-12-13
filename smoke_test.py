@@ -1,10 +1,13 @@
 """Structural checks on the built site folder before it deploys (#157).
 
-Usage: python smoke_test.py data
+Usage: python smoke_test.py data [--min-storm-pages N]
 Exits 1 and lists every problem if anything is missing, empty or unparseable.
 Checks are structural (exists / parses / non-empty / counts match), never
 value-based, so a quiet season or odd numbers can't fail a publish.
+--min-storm-pages is a floor on storm pages: every finished season since 1991
+keeps its pages, so a full build never has far fewer than the last one.
 """
+import argparse
 import json
 import os
 import re
@@ -37,8 +40,13 @@ def _nonempty(root, rel):
     return os.path.isfile(path) and os.path.getsize(path) > 0
 
 
-def check(root):
+def check(root, min_storm_pages=0):
     problems = []
+
+    storm_dir = os.path.join(root, 'storm')
+    pages = [f for f in os.listdir(storm_dir) if f.endswith('.html')] if os.path.isdir(storm_dir) else []
+    if len(pages) < min_storm_pages:
+        problems.append(f'only {len(pages)} storm pages, expected at least {min_storm_pages}')
 
     for page in PAGES:
         if _read(root, page) is None:
@@ -117,8 +125,11 @@ def check(root):
 
 
 def main():
-    root = sys.argv[1] if len(sys.argv) > 1 else 'data'
-    problems = check(root)
+    parser = argparse.ArgumentParser()
+    parser.add_argument('root', nargs='?', default='data')
+    parser.add_argument('--min-storm-pages', type=int, default=0)
+    args = parser.parse_args()
+    problems = check(args.root, args.min_storm_pages)
     if problems:
         print(f'Smoke test FAILED ({len(problems)} problems):')
         for p in problems:

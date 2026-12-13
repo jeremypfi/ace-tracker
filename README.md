@@ -202,7 +202,6 @@ Key constants, mostly in `ace_data.py` (`OUTPUT_FOLDER` is the one exception —
 | `OUTPUT_FOLDER` | Where HTML files are saved (default: `data/`) — defined in `ace_tracker.py` |
 | `LANDFALL_CACHE_PATH` | Path to the landfall geocoding cache (default: repo root) |
 | `BASINS` | Normal ACE values and average storm counts per basin |
-| `BACKUP_DATA` | Fallback season data used if NOAA is unreachable |
 | `SPAGHETTI_MODELS` | Forecast models drawn on active-storm maps |
 | `SPAGHETTI_MAX_RUN_LAG_HOURS` | A model whose latest run trails the storm's newest model run by more than this is left off the map (default: 24) |
 
@@ -211,10 +210,7 @@ Key constants, mostly in `ace_data.py` (`OUTPUT_FOLDER` is the one exception —
 ## Troubleshooting
 
 **Script can't fetch data**
-The tracker falls back to `BACKUP_DATA` automatically. You'll see:
-```
-✗ Error loading Tropycal data → Using backup data (yearly totals only)
-```
+The run stops with an error and writes no pages, at any time of year. There is no fallback data: on aceofcanes.com the last good version stays up, and the next scheduled run tries again. The publish step also refuses a build with fewer than 1,000 storm pages. A quiet preseason, when the data loads but no storm has formed yet, publishes normally; after August 15, a year with no system at all counts as missing data.
 
 **Landfall cache miss on first CI run**
 The `landfall_cache.json` is built on the first run and cached by GitHub Actions. The first run after a fresh clone will geocode all historical storms (~1 min extra). Every subsequent run reads from cache.

@@ -95,39 +95,6 @@ SPAGHETTI_MAX_RUN_LAG_HOURS = 24
 
 
 # ===============================================================================
-# BACKUP DATA (used when network is unavailable)
-# ===============================================================================
-
-BACKUP_DATA = {
-    'atlantic': {
-        'storms': {},
-        'yearly_totals': {
-            2025: 130.8, 2024: 161.6, 2023: 146.0, 2022: 95.0, 2021: 145.0, 2020: 180.0,
-            2019: 133.0, 2018: 136.4, 2017: 225.0, 2016: 155.0, 2015: 65.0,
-            2014: 67.0, 2013: 36.0, 2012: 133.0, 2011: 126.0, 2010: 165.0,
-            2009: 53.0, 2008: 146.0, 2007: 74.0, 2006: 79.0, 2005: 245.0,
-            2004: 227.0, 2003: 176.0, 2002: 67.0, 2001: 106.0, 2000: 119.0,
-            1999: 177.0, 1998: 182.0, 1997: 41.0, 1996: 166.0, 1995: 228.0,
-            1994: 32.0, 1993: 39.0, 1992: 75.0, 1991: 34.0,
-        }
-    },
-    'pacific': {
-        'storms': {},
-        'yearly_totals': {
-            2025: 127.3, 2024: 75.0, 2023: 117.0, 2022: 97.0, 2021: 86.0, 2020: 137.0,
-            2019: 91.0, 2018: 316.0, 2017: 107.0, 2016: 156.0, 2015: 252.0,
-            2014: 173.0, 2013: 83.0, 2012: 113.0, 2011: 60.0, 2010: 66.0,
-            2009: 119.0, 2008: 85.0, 2007: 49.0, 2006: 155.0, 2005: 136.0,
-            2004: 113.0, 2003: 61.0, 2002: 113.0, 2001: 83.0, 2000: 75.0,
-            1999: 56.0, 1998: 187.0, 1997: 167.0, 1996: 97.0, 1995: 52.0,
-            1994: 145.0, 1993: 79.0, 1992: 183.0, 1991: 79.0,
-        }
-    }
-}
-
-
-
-# ===============================================================================
 # HELPER: Storm category from max wind (knots)
 # ===============================================================================
 
@@ -760,13 +727,28 @@ def _get_storm(dataset, storm_id):
     return cache[storm_id]
 
 
+# A year with no system at all by this date (month, day) means NHC's listing
+# came back empty, not a quiet season: since 1991 the latest first system was
+# Jul 31 (Atlantic 2004) and Jul 3 (E/C Pacific 2024), as of Dec 2026.
+FIRST_SYSTEM_DEADLINE = (8, 15)
+
+
+def _has_season(dataset, year):
+    """Whether the dataset holds any system (named or not) for `year`; storm
+    IDs end in their season. Lets "no storms yet" be told apart from a
+    season that failed to load: Tropycal raises for both."""
+    return any(str(storm_id).endswith(str(year)) for storm_id in dataset.keys)
+
+
 def parse_hurdat2(basin_key, dataset=None):
     """Fetch historical storm data using Tropycal TrackDataset.
 
     Replaces manual HURDAT2 parsing with Tropycal library.
     Accepts an optional pre-built `dataset` (shared with get_current_season)
     to avoid downloading and parsing the same basin data twice per run.
-    Returns list of storm dicts matching the existing data structure.
+    Returns list of storm dicts matching the existing data structure. A
+    single unreadable storm is skipped; anything worse raises, so a failed
+    read can never be published as a season without storms.
     """
     tropycal_basin = _tropycal_basin_name(basin_key)
 
@@ -785,6 +767,9 @@ def parse_hurdat2(basin_key, dataset=None):
         # Iterate through all years from START_YEAR to current
         current_year = _utc_now().year
         for year in range(START_YEAR, current_year + 1):
+            if not _has_season(dataset, year):
+                logger.debug(f"No data for {year}")
+                continue
             try:
                 season = dataset.get_season(year)
 
@@ -866,9 +851,8 @@ def parse_hurdat2(basin_key, dataset=None):
                         continue
 
             except Exception as e:
-                # Season might not exist or have no data
-                logger.debug(f"No data for {year}: {e}")
-                continue
+                logger.error(f"Could not read the {year} season: {e}")
+                raise
 
         logger.info(f"Successfully loaded {len(storms)} storms from Tropycal")
         print(f"  ✓ Loaded {len(storms)} storms from {START_YEAR}-present via Tropycal")
@@ -886,8 +870,7 @@ def parse_hurdat2(basin_key, dataset=None):
     except Exception as e:
         logger.error(f"Error loading Tropycal data: {e}")
         print(f"  ✗ Error loading Tropycal data: {e}")
-        print(f"  → Using backup data (yearly totals only)")
-        return None
+        raise
 
 
 
@@ -972,7 +955,8 @@ def _season_storm_details(dataset, year, lf_cache, reanalyzed=False):
     objects, lf_dirty). Landfalls missing HURDAT2 'L' markers (preliminary
     best track) fall back to geographic detection, cached in `lf_cache`;
     lf_dirty says whether the cache needs saving. Raises if the dataset has
-    no such season, like Tropycal's get_season.
+    no such season, like Tropycal's get_season, or if every storm in it
+    fails to process.
 
     `reanalyzed` is for seasons NHC has already reanalyzed into HURDAT2:
     there a missing 'L' marker means no landfall, so there is no geographic
@@ -986,6 +970,7 @@ def _season_storm_details(dataset, year, lf_cache, reanalyzed=False):
     storm_details = {}
     season_storm_objs = []
     lf_dirty = False
+    failed = 0
     if not season.dict:
         return storms, storm_details, season_storm_objs, lf_dirty
 
@@ -1123,8 +1108,11 @@ def _season_storm_details(dataset, year, lf_cache, reanalyzed=False):
 
         except Exception as e:
             logger.warning(f"Error processing storm {storm_id}: {e}")
+            failed += 1
             continue
 
+    if failed == len(season.dict):
+        raise RuntimeError(f"Could not process every storm of the {year} season ({failed} failed)")
     return storms, storm_details, season_storm_objs, lf_dirty
 
 
@@ -1137,10 +1125,11 @@ def get_current_season(basin_key, dataset=None):
     pre-built `dataset` (shared with parse_hurdat2) to avoid downloading and
     parsing the same basin data twice per run.
 
-    Returns dict with: year, storms (name->ACE), storm_details (name->{ace, max_wind}), total
+    Returns dict with: year, storms (name->ACE), storm_details (name->{ace, max_wind}), total.
+    The season is empty only when the data loaded and holds no named storms
+    yet, between the season's start and Nov 30. Any failed read raises, and so
+    does a year with no system at all after FIRST_SYSTEM_DEADLINE.
     """
-    basin = BASINS[basin_key]
-    tropycal_basin = _tropycal_basin_name(basin_key)
     current_year = _utc_now().year
     today = _utc_now().date()
     if basin_key == 'atlantic':
@@ -1157,12 +1146,17 @@ def get_current_season(basin_key, dataset=None):
             print(f"Fetching current season data via Tropycal...")
             dataset = _build_track_dataset(basin_key)
 
+        if (today.month, today.day) > FIRST_SYSTEM_DEADLINE and not _has_season(dataset, current_year):
+            raise RuntimeError(f"No {basin_key} systems listed for {current_year}: the data is incomplete")
+
         # Load landfall cache for geo fallback results (keyed by storm_id + last track date)
         cs_lf_cache = _load_landfall_cache()
         cs_lf_dirty = False
 
         # During active season only try current year; off-season also checks prior year
         for year in years_to_try:
+            if not _has_season(dataset, year):
+                continue
             try:
                 storms, storm_details, season_storm_objs, dirty = _season_storm_details(
                     dataset, year, cs_lf_cache)
@@ -1185,27 +1179,21 @@ def get_current_season(basin_key, dataset=None):
                     }
 
             except Exception as e:
-                logger.debug(f"No data for {year} season: {e}")
-                continue
+                logger.error(f"Could not read the {year} season: {e}")
+                raise
 
         # No named storms found
         if in_active_season:
             logger.info(f"No storms yet for {current_year} season")
             print(f"  ℹ No storms yet for {current_year} season — returning empty season")
             return {'year': current_year, 'storms': {}, 'storm_details': {}, 'total': 0.0}
-        logger.info(f"No {current_year} storms found (likely off-season)")
-        print(f"  ℹ No {current_year} storms found (likely off-season)")
-        print(f"  → Using backup data...")
-        return _backup_current(basin_key)
+        raise RuntimeError(f"No named storms in the {current_year} or {current_year - 1} {basin_key} season: "
+                           f"the data is incomplete")
 
     except Exception as e:
         logger.error(f"Error fetching current season: {e}")
         print(f"  ✗ Error fetching current season via Tropycal: {e}")
-        if in_active_season:
-            print(f"  → Returning empty {current_year} season")
-            return {'year': current_year, 'storms': {}, 'storm_details': {}, 'total': 0.0}
-        print(f"  → Using backup data...")
-        return _backup_current(basin_key)
+        raise
 
 
 def get_completed_seasons(dataset, years):
@@ -1230,7 +1218,7 @@ def get_completed_season(dataset, year):
     per-storm extraction as the live season. Last season keeps estimated
     landfalls, since NHC's reanalysis lands in HURDAT2 during the following
     year; older seasons are treated as reanalyzed. None if the dataset has
-    no named storms for `year` or reading it fails."""
+    no named storms for `year`; a failed read raises."""
     lf_cache = _load_landfall_cache()
     season, lf_dirty = _completed_season(dataset, year, lf_cache)
     if lf_dirty:
@@ -1239,15 +1227,12 @@ def get_completed_season(dataset, year):
 
 
 def _completed_season(dataset, year, lf_cache):
-    try:
-        storms, details, storm_objs, lf_dirty = _season_storm_details(
-            dataset, year, lf_cache, reanalyzed=year < _utc_now().year - 1)
-    except Exception as e:
-        logger.warning(f"Could not load the {year} season for storm pages: {e}")
+    if not _has_season(dataset, year):
         return None, False
+    storms, details, storm_objs, lf_dirty = _season_storm_details(
+        dataset, year, lf_cache, reanalyzed=year < _utc_now().year - 1)
     if not storms:
         return None, lf_dirty
-        return None
     for d in details.values():
         d.update(is_active=False, spaghetti={}, spaghetti_cycles={})
     return {
@@ -1259,26 +1244,8 @@ def _completed_season(dataset, year, lf_cache):
     }, lf_dirty
 
 
-def _backup_current(basin_key):
-    """Fallback when Tropycal is unavailable/off-season. Yields the *real*
-    current year (not a hardcoded one, which would go stale every January —
-    see #98) with zero storms, plus an 'is_backup' flag so the dashboard can
-    show a visible staleness banner instead of presenting this silently as
-    live data.
-    """
-    backup = BACKUP_DATA[basin_key]
-    storms = backup['storms']
-    total = round(sum(storms.values()), 4)
-    # Build storm_details from backup (no max_wind available)
-    detail = {name: {'ace': ace, 'max_wind': 0} for name, ace in storms.items()}
-    year = _utc_now().year
-    print(f"  ⚠ Using backup data for {year} season ({len(storms)} storms, ACE={total:.2f})")
-    return {'year': year, 'storms': storms, 'storm_details': detail, 'total': total, 'is_backup': True}
-
-
-
 def build_current_storm_records(current):
-    """Build storm detail records from current season data (Tropycal or backup).
+    """Build storm detail records from current season data.
     Returns list of dicts compatible with historical_storms format."""
     records = []
     storm_details = current.get('storm_details', {})
@@ -2825,7 +2792,6 @@ def build_completed_season_payload(basin_key, season):
         'year': season['year'],
         'completed': True,
         'preseason': False,
-        'is_backup': False,
         'data_as_of': season.get('data_as_of'),
         'ace_total': season['total'],
         'storms': _payload_storms(season, {}),
@@ -2865,7 +2831,6 @@ def build_season_payload(basin_data):
         'year': year,
         'preseason': preseason,
         'season_over': season_is_over(year),
-        'is_backup': bool(current.get('is_backup')),
         'data_as_of': current.get('data_as_of'),
         'ace_total': total,
         'normal_ace': basin['normal_ace'],

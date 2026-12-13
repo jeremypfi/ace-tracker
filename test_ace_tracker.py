@@ -1061,6 +1061,13 @@ class TestHTMLGeneration(unittest.TestCase):
     broken f-strings in generate_dashboard_html / generate_history_html without
     requiring a live Tropycal / network call."""
 
+    @staticmethod
+    def _yearly_stats(yearly_totals):
+        """One storm a season, carrying the season's whole ACE."""
+        return calculate_yearly_stats(
+            [{'id': f'AL01{y}', 'name': 'Katrina', 'year': y, 'max_wind': 150, 'ace': ace, 'category': 'Cat 5',
+              'duration_days': 8} for y, ace in yearly_totals.items()])
+
     def _make_basin_data(self):
         """Minimal basin_data fixture that exercises both pages."""
         storms = [
@@ -1103,6 +1110,7 @@ class TestHTMLGeneration(unittest.TestCase):
                 'total': 0.41,
             },
             'yearly_totals': yearly_totals,
+            'yearly_stats': self._yearly_stats(yearly_totals),
             'historical_storms': storms,
             'insights': ['ACE Leader: Arthur with 0.4 ACE'],
         }]
@@ -1240,7 +1248,8 @@ class TestHistoryDecadeFilterAndReports(unittest.TestCase):
     def _history(self, basin_key='atlantic'):
         basin_data = TestHTMLGeneration()._make_basin_data()
         basin_data[0]['basin_key'] = basin_key
-        basin_data[0]['yearly_totals'] = {1995: 227.1, 2005: 245.0, 2024: 161.6, 2025: 130.8}
+        basin_data[0]['yearly_stats'] = TestHTMLGeneration._yearly_stats(
+            {1995: 227.1, 2005: 245.0, 2024: 161.6, 2025: 130.8})
         return generate_history_html(basin_data)
 
     def test_decade_label(self):
@@ -1922,7 +1931,6 @@ class TestBuildSeasonPayload(unittest.TestCase):
         self.assertEqual(p['total_seasons'], 4)
         self.assertEqual(p['disturbances'], [{'area': 'a'}])
         self.assertFalse(p['preseason'])
-        self.assertFalse(p['is_backup'])
 
     def test_preseason_has_no_storms_or_rank(self):
         def empty(bd):
@@ -2411,11 +2419,11 @@ class TestStormPages(unittest.TestCase):
             with open(os.path.join(tmp, 'storm', 'arthur-2026.html')) as f:
                 self.assertIn('https://aceofcanes.com/ace_preview.png', f.read())
 
-    def test_preseason_and_placeholder_data_get_no_pages(self):
+    def test_preseason_gets_no_pages(self):
         import tempfile
         from ace_tracker import write_storm_pages
         p = self._payload()
-        p['is_backup'] = True
+        p['preseason'] = True
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(write_storm_pages([p], tmp, self.NOW), [])
             self.assertEqual(os.listdir(os.path.join(tmp, 'storm')), [])
@@ -2679,8 +2687,9 @@ class FakeStorm:
 
 
 class FakeDataset:
-    """Minimal Tropycal TrackDataset. get_season raises for a year with no
-    storms, like Tropycal does; get_storm raises for an id in `broken`."""
+    """Minimal Tropycal TrackDataset. `keys` lists every storm id and
+    get_season raises for a year with no storms, like Tropycal does;
+    get_storm raises for an id in `broken`."""
 
     def __init__(self, storms, broken=()):
         self._storms = {s.id: s for s in storms}
@@ -2690,6 +2699,7 @@ class FakeDataset:
             self._seasons.setdefault(s.year, []).append(s.id)
         for sid, year in self._broken:
             self._seasons.setdefault(year, []).append(sid)
+        self.keys = [sid for ids in self._seasons.values() for sid in ids]
 
     def get_season(self, year):
         if year not in self._seasons:
@@ -2770,9 +2780,16 @@ class TestParseHurdat2Fixtures(unittest.TestCase):
         storms, _, _ = self._run(dataset, {'AL011991': []})
         self.assertEqual([s['id'] for s in storms], ['AL011991'])
 
-    def test_dataset_build_failure_returns_none_for_backup(self):
-        with mock.patch.object(ace_data, '_build_track_dataset', side_effect=RuntimeError('down')):
-            self.assertIsNone(ace_data.parse_hurdat2('atlantic'))
+    def test_dataset_build_failure_is_raised(self):
+        with mock.patch.object(ace_data, '_build_track_dataset', side_effect=RuntimeError('down')), \
+             self.assertRaisesRegex(RuntimeError, 'down'):
+            ace_data.parse_hurdat2('atlantic')
+
+    def test_unreadable_season_is_raised_not_skipped(self):
+        dataset = FakeDataset([FakeStorm('AL011991', 'ANA', self.ANA_1991)])
+        with mock.patch.object(dataset, 'get_season', side_effect=KeyError('wmo_basin')), \
+             self.assertRaises(KeyError):
+            self._run(dataset, {})
 
 
 class TestGetCurrentSeasonFixtures(unittest.TestCase):
@@ -2846,17 +2863,33 @@ class TestGetCurrentSeasonFixtures(unittest.TestCase):
         result, _, _, _ = self._run(FakeDataset([self.one]))
         self.assertEqual(result, {'year': 2026, 'storms': {}, 'storm_details': {}, 'total': 0.0})
 
-    def test_off_season_with_no_storms_uses_flagged_backup(self):
-        result, _, _, _ = self._run(FakeDataset([self.one]), today=datetime(2027, 1, 15))
-        self.assertTrue(result['is_backup'])
-        self.assertEqual(result['year'], 2027)
+    def test_off_season_with_no_storms_fails(self):
+        # Off-season the finished season must be there; without it the data is incomplete.
+        with self.assertRaisesRegex(RuntimeError, 'No named storms in the 2027 or 2026'):
+            self._run(FakeDataset([self.one]), today=datetime(2027, 1, 15))
 
-    def test_tropycal_failure_in_season_returns_empty_not_backup(self):
-        with mock.patch.object(ace_data, '_utc_now', return_value=datetime(2026, 10, 3, 12)), \
-             mock.patch.object(ace_data, '_build_track_dataset', side_effect=RuntimeError('down')):
-            result = ace_data.get_current_season('atlantic')
-        self.assertEqual(result['storms'], {})
-        self.assertNotIn('is_backup', result)
+    def test_dataset_failure_is_raised_all_year(self):
+        for today in (datetime(2026, 10, 3, 12), datetime(2026, 12, 12), datetime(2027, 1, 2)):
+            with self.subTest(today), \
+                 mock.patch.object(ace_data, '_utc_now', return_value=today), \
+                 mock.patch.object(ace_data, '_build_track_dataset', side_effect=RuntimeError('down')), \
+                 self.assertRaisesRegex(RuntimeError, 'down'):
+                ace_data.get_current_season('atlantic')
+
+    def test_unexpected_error_reading_the_season_is_raised(self):
+        dataset = FakeDataset([self.bertha])
+        for today in (datetime(2026, 10, 3, 12), datetime(2026, 12, 12)):
+            with self.subTest(today), \
+                 mock.patch.object(dataset, 'get_season', side_effect=KeyError('wmo_basin')), \
+                 self.assertRaises(KeyError):
+                self._run(dataset, today=today)
+
+    def test_season_whose_every_storm_fails_is_raised(self):
+        # One unreadable storm is skipped; all of them means the read failed.
+        with self.assertRaisesRegex(RuntimeError, 'every storm'):
+            self._run(FakeDataset([], broken=[('EP022026', 2026), ('EP032026', 2026)]))
+        result, _, _, _ = self._run(FakeDataset([self.bertha], broken=[('EP032026', 2026)]))
+        self.assertEqual(set(result['storms']), {'Bertha'})
 
 
 class TestCompletedSeasonPages(unittest.TestCase):
@@ -3314,6 +3347,90 @@ class TestLandfallCacheAcrossNewYear(unittest.TestCase):
         reanalyzed = FakeStorm('AL012026', 'ANA', points, special=['', 'L'])
         self.assertEqual(self._landfall(reanalyzed, cache, datetime(2027, 4, 15)), [('Florida', 'Cat 1')])
         self.assertEqual(self._landfall(reanalyzed, cache, datetime(2028, 2, 1)), [('Florida', 'Cat 1')])
+
+
+class TestOutageNeverPublishes(unittest.TestCase):
+    """A failed data read fails the run, so the last good site stays up; a
+    quiet preseason still publishes."""
+
+    DATES = {'in season': datetime(2026, 10, 11, 15), 'off-season': datetime(2026, 12, 12, 15),
+             'after New Year': datetime(2027, 1, 2, 15), 'preseason': datetime(2027, 5, 20, 15)}
+
+    @classmethod
+    def setUpClass(cls):
+        import tempfile
+        cls.tmp = tempfile.mkdtemp()
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def _build(self, now, data_error=()):
+        import ui_fixture_site
+        out = os.path.join(self.tmp, 'site')
+        ui_fixture_site.build(out, quiet=True, now=now, card_cache=os.path.join(self.tmp, 'cards'),
+                              data_error=data_error)
+        return out
+
+    def test_one_or_both_basins_down_fails_the_run_all_year(self):
+        for when, now in self.DATES.items():
+            for down in (('atlantic',), ('pacific',), ('atlantic', 'pacific')):
+                with self.subTest(when=when, down=down):
+                    with self.assertRaisesRegex(OSError, 'NOAA unreachable'):
+                        self._build(now, down)
+                    self.assertEqual(os.listdir(os.path.join(self.tmp, 'site')), [])  # nothing written
+
+    def test_history_with_missing_seasons_fails_the_run(self):
+        import ace_tracker
+        storms = [{'year': y, 'ace': 1.0} for y in range(1991, 2026) if y not in (2003, 2004)]
+        with self.assertRaisesRegex(RuntimeError, 'no storms for 2003, 2004'):
+            ace_tracker.check_history('atlantic', storms, 2026)
+        with self.assertRaisesRegex(RuntimeError, 'atlantic'):
+            ace_tracker.check_history('atlantic', [], 2026)
+        ace_tracker.check_history('atlantic', storms + [{'year': 2003}, {'year': 2004}], 2026)
+        # NHC can clear last season's live files before HURDAT2 covers it.
+        with self.assertRaisesRegex(RuntimeError, 'no storms for 2026'):
+            ace_tracker.check_history('atlantic', storms + [{'year': 2003}, {'year': 2004}], 2027)
+
+    def test_quiet_preseason_still_publishes(self):
+        for now, years in ((datetime(2027, 5, 20, 15), (2026, 2027)), (datetime(2027, 6, 5, 15), (2027, 2027))):
+            with self.subTest(now):
+                with open(os.path.join(self._build(now), 'api', 'v1', 'season.json')) as f:
+                    basins = json.load(f)['basins']
+                self.assertEqual((basins['atlantic']['year'], basins['pacific']['year']), years)
+                self.assertEqual(basins['pacific']['storms'], [])
+                self.assertTrue(basins['pacific']['preseason'])
+                self.assertIs(basins['pacific']['is_backup_data'], False)
+
+    def test_empty_nhc_listing_is_not_a_quiet_season(self):
+        # NHC's folder can answer normally but list nothing: Tropycal then
+        # loads only finished seasons and raises nothing.
+        storms = [FakeStorm('AL012025', 'ERIN', [
+            (datetime(2025, 8, 1) + timedelta(hours=6 * i), 'TS', 50, 30.0, -50.0) for i in range(4)])]
+        for basin in ('atlantic', 'pacific'):
+            for now, fails in ((datetime(2026, 7, 31, 12), False), (datetime(2026, 8, 15, 12), False),
+                               (datetime(2026, 8, 16, 12), True), (datetime(2026, 10, 11, 15), True),
+                               (datetime(2026, 12, 12, 15), True), (datetime(2026, 12, 31, 23), True)):
+                with self.subTest(basin=basin, now=now), mock.patch.object(ace_data, '_utc_now', return_value=now):
+                    if fails:
+                        with self.assertRaisesRegex(RuntimeError, f'No {basin} systems listed for 2026'):
+                            ace_data.get_current_season(basin, dataset=FakeDataset(storms))
+                    else:
+                        self.assertEqual(ace_data.get_current_season(basin, dataset=FakeDataset(storms))['storms'], {})
+
+    def test_smoke_test_floor_on_storm_pages(self):
+        import smoke_test
+        out = self._build(self.DATES['in season'])
+        pages = len(os.listdir(os.path.join(out, 'storm')))
+        self.assertEqual(smoke_test.check(out), [])
+        self.assertEqual(smoke_test.check(out, pages), [])
+        self.assertEqual(smoke_test.check(out, pages + 1),
+                         [f'only {pages} storm pages, expected at least {pages + 1}'])
+
+    def test_publish_workflow_passes_the_floor(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, '.github', 'workflows', 'publish.yml')) as f:
+            self.assertIn('python smoke_test.py data --min-storm-pages 1000\n', f.read())
 
 
 class TestHurdatDownloadFixtures(unittest.TestCase):

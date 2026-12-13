@@ -132,9 +132,11 @@ jobs:
 
     # Structural checks on the built folder (pages, cards, JSON, feeds, vendor
     # files). A failure stops this deploy, so the previous good site stays up
-    # and GitHub emails the failed run. See smoke_test.py.
+    # and GitHub emails the failed run. See smoke_test.py. The site has about
+    # 1,140 storm pages (Dec 2026) and only gains more, so fewer than 1,000
+    # means seasons are missing.
     - name: Smoke test built site
-      run: python smoke_test.py data
+      run: python smoke_test.py data --min-storm-pages 1000
 
     - name: Upload Pages artifact
       uses: actions/upload-pages-artifact@v5
