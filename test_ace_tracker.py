@@ -13,6 +13,7 @@ Usage:
 import io
 import json
 import os
+import re
 import shutil
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -3993,6 +3994,115 @@ class TestFreshnessCheck(unittest.TestCase):
                 freshness_check.main()
             with open(out) as f:
                 self.assertEqual(f.read(), 'publish=true\n')
+
+
+class TestLockfiles(unittest.TestCase):
+    """CI proves the lockfiles install. These catch what still installs fine:
+    an .in file edited without regenerating its lock, or locks that disagree."""
+
+    HERE = os.path.dirname(os.path.abspath(__file__))
+    REGENERATE = 'regenerate both lockfiles (README, "Updating dependencies")'
+
+    def _lines(self, name):
+        with open(os.path.join(self.HERE, name)) as f:
+            return f.read().splitlines()
+
+    def _lock(self, name):
+        """({package: version}, {package: the files that ask for it directly})"""
+        pins, sources, current = {}, {}, None
+        for line in self._lines(name):
+            if line and line[0] not in ' #':
+                match = re.fullmatch(r'([a-z0-9-]+)==([^\s;]+)( ; .+)? \\', line)
+                self.assertIsNotNone(match, f'{name}: not a pinned version: {line}')
+                current, version, marker = match.groups()
+                self.assertNotIn(current, pins, f'{name} pins {current} twice; {self.REGENERATE}')
+                self.assertNotRegex(marker or '', r'python_(full_)?version',
+                                    f'{name}: {current} differs between Python versions; {self.REGENERATE}')
+                pins[current], sources[current] = version, set()
+            elif source := re.search(r'^    # .*-r (\S+)$', line):
+                sources[current].add(source.group(1))
+        return pins, sources
+
+    def _direct(self, name):
+        from packaging.requirements import Requirement
+        from packaging.utils import canonicalize_name
+        wanted = [Requirement(line) for line in self._lines(name) if line and not line.startswith(('#', '-r '))]
+        self.assertTrue(wanted, name)
+        return {canonicalize_name(r.name): r.specifier for r in wanted}
+
+    def test_locks_match_their_input_files(self):
+        for source, lock in (('requirements.in', 'requirements.txt'), ('requirements-dev.in', 'requirements-dev.txt')):
+            with self.subTest(lock):
+                direct = self._direct(source)
+                pins, sources = self._lock(lock)
+                self.assertEqual({name for name in pins if source in sources[name]}, set(direct), self.REGENERATE)
+                for name, specifier in direct.items():
+                    self.assertIn(pins[name], specifier, f'{name}: {self.REGENERATE}')
+
+    def test_dev_lock_contains_the_site_lock(self):
+        site, dev = self._lock('requirements.txt')[0], self._lock('requirements-dev.txt')[0]
+        self.assertEqual({name: dev.get(name) for name in site}, site, self.REGENERATE)
+
+
+class TestWorkflowRules(unittest.TestCase):
+    """Rules that a workflow edit could break while every run stays green."""
+
+    FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), '.github', 'workflows')
+
+    def _workflows(self):
+        found = {}
+        for name in sorted(os.listdir(self.FOLDER)):
+            with open(os.path.join(self.FOLDER, name)) as f:
+                found[name] = [line for line in f.read().splitlines() if not line.lstrip().startswith('#')]
+        return found
+
+    def _permissions(self, lines):
+        """{job name, or None for the whole workflow: its permissions}"""
+        blocks, job = {}, None
+        for i, line in enumerate(lines):
+            if match := re.fullmatch(r'  ([\w-]+):', line):
+                job = match.group(1)
+            if match := re.match(r'( *)permissions:(.*)', line):
+                indent, inline = match.groups()
+                entries = [inline.strip()] if inline.strip() else []
+                for entry in lines[i + 1:]:
+                    if not entry.startswith(indent + '  '):
+                        break
+                    entries.append(entry.split('#')[0].strip())
+                blocks[job if indent else None] = sorted(entries)
+        return blocks
+
+    def test_actions_are_pinned_to_commits(self):
+        # The repo only allows GitHub's own actions, so another owner would
+        # also be refused when the workflow starts.
+        for name, lines in self._workflows().items():
+            for line in lines:
+                if 'uses:' in line:
+                    with self.subTest(workflow=name, line=line.strip()):
+                        self.assertRegex(line, r'^ +(- )?uses: (actions|github)/[\w/-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$')
+
+    def test_packages_install_only_from_the_lockfiles(self):
+        installs = []
+        for name, lines in self._workflows().items():
+            for line in lines:
+                if re.search(r'\b(pip3?|uv|pipx|uvx)\b.*\b(install|sync|run)\b', line):
+                    installs.append(name)
+                    with self.subTest(workflow=name, line=line.strip()):
+                        self.assertRegex(line, r'^ +python -m pip install --require-hashes --only-binary :all: '
+                                               r'-r requirements(-dev)?\.txt$')
+        self.assertEqual(set(installs), {'publish.yml', 'tests.yml'})
+
+    def test_token_permissions(self):
+        # A new workflow, or a new permission, has to be added here on purpose.
+        self.assertEqual({name: self._permissions(lines) for name, lines in self._workflows().items()}, {
+            'freshness.yml': {None: ['actions: write', 'contents: read', 'issues: write']},
+            'publish.yml': {None: ['contents: read'], 'deploy': ['id-token: write', 'pages: write']},
+            'tests.yml': {None: ['contents: read']},
+        })
+
+    def test_deploy_waits_for_the_build(self):
+        publish = self._workflows()['publish.yml']
+        self.assertEqual(publish[publish.index('  deploy:') + 1], '    needs: build')
 
 
 def run_tests():

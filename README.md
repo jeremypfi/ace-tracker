@@ -143,7 +143,10 @@ ace-tracker/
 ├── verify_pr.py            # Consolidated PR check: tests + syntax check + a live tracker run + UI tests
 ├── smoke_test.py           # Pre-deploy structural checks on the built data/ folder
 ├── freshness_check.py      # Live-site staleness check behind the site-alert issue
-├── requirements.txt        # Python dependencies
+├── requirements.in         # Direct dependencies: edit this one
+├── requirements.txt        # Lockfile generated from it: exact versions and hashes for every package
+├── requirements-dev.in     # Test tools (coverage, Playwright)
+├── requirements-dev.txt    # Lockfile for the site plus the test tools
 ├── ace.png                 # Site logo (favicon + OG image)
 ├── ace_preview.png         # 1200x630 social share card (copied into data/ at publish time)
 ├── landfall_cache.json     # Cached landfall geocoding results (gitignored, built by CI)
@@ -172,6 +175,23 @@ ace-tracker/
     ├── vendor/             # Self-hosted Leaflet 1.9.4 and Chart.js 4.5.1, with licenses
     └── cones/              # NHC forecast cone images, fetched fresh each run (gitignored)
 ```
+
+---
+
+## Updating dependencies
+
+`requirements.txt` and `requirements-dev.txt` are generated, so don't edit them by hand. Dependabot updates them weekly. To change something yourself, edit `requirements.in` (or `requirements-dev.in`), then regenerate both with [uv](https://docs.astral.sh/uv/), in this order:
+
+```bash
+uv pip compile --universal --python-version 3.11 --fork-strategy fewest --generate-hashes -o requirements.txt requirements.in
+uv pip compile --universal --python-version 3.11 --fork-strategy fewest --generate-hashes -o requirements-dev.txt requirements-dev.in
+```
+
+Packages you didn't touch keep their locked versions. To move one to its newest version without editing the `.in` file, add `--upgrade-package <name>` to both commands.
+
+- The site is published with Python 3.11, so a version that needs 3.12 can't be used. If one makes the Dependabot run fail, add it to the `ignore` list in `.github/dependabot.yml`.
+- `test_ace_tracker.py` fails if a lockfile doesn't match its `.in` file, the two lockfiles disagree, or a package is locked to different versions for different Pythons.
+- It also checks the workflows: actions pinned to a commit, installs only from the lockfiles, and each job's token permissions. A new workflow has to be added to `test_token_permissions`.
 
 ---
 
@@ -219,7 +239,7 @@ The `landfall_cache.json` is built on the first run and cached by GitHub Actions
 NOAA's HURDAT2 file sometimes ships rows with unparseable lat/lon fields, which would crash Tropycal's parser for the whole basin. The tracker drops those rows and names the storms they belong to, and says whether any is from 1991 onward. As of Sept 2026 they are AL211969 and AL231975: "all before 1991, so no effect on this site's data."
 
 **setuptools pin**
-`requirements.txt` pins `setuptools>=84.1.0,<85`. The floor is a security fix (GHSA-xmj3-9gf7-h52w). The cap and the Python 3.13+ exclusion in CI date from when Tropycal imported `pkg_resources`. Tropycal 1.5.2 no longer does, so both are due for a retest.
+`requirements.in` keeps `setuptools` below 85, with a floor that covers a security fix (GHSA-xmj3-9gf7-h52w). The cap and the Python 3.13+ exclusion in CI date from when Tropycal imported `pkg_resources`. Tropycal 1.5.2 no longer does, so both are due for a retest.
 
 ---
 
