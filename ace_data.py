@@ -95,39 +95,6 @@ SPAGHETTI_MAX_RUN_LAG_HOURS = 24
 
 
 # ===============================================================================
-# BACKUP DATA (used when network is unavailable)
-# ===============================================================================
-
-BACKUP_DATA = {
-    'atlantic': {
-        'storms': {},
-        'yearly_totals': {
-            2025: 130.8, 2024: 161.6, 2023: 146.0, 2022: 95.0, 2021: 145.0, 2020: 180.0,
-            2019: 133.0, 2018: 136.4, 2017: 225.0, 2016: 155.0, 2015: 65.0,
-            2014: 67.0, 2013: 36.0, 2012: 133.0, 2011: 126.0, 2010: 165.0,
-            2009: 53.0, 2008: 146.0, 2007: 74.0, 2006: 79.0, 2005: 245.0,
-            2004: 227.0, 2003: 176.0, 2002: 67.0, 2001: 106.0, 2000: 119.0,
-            1999: 177.0, 1998: 182.0, 1997: 41.0, 1996: 166.0, 1995: 228.0,
-            1994: 32.0, 1993: 39.0, 1992: 75.0, 1991: 34.0,
-        }
-    },
-    'pacific': {
-        'storms': {},
-        'yearly_totals': {
-            2025: 127.3, 2024: 75.0, 2023: 117.0, 2022: 97.0, 2021: 86.0, 2020: 137.0,
-            2019: 91.0, 2018: 316.0, 2017: 107.0, 2016: 156.0, 2015: 252.0,
-            2014: 173.0, 2013: 83.0, 2012: 113.0, 2011: 60.0, 2010: 66.0,
-            2009: 119.0, 2008: 85.0, 2007: 49.0, 2006: 155.0, 2005: 136.0,
-            2004: 113.0, 2003: 61.0, 2002: 113.0, 2001: 83.0, 2000: 75.0,
-            1999: 56.0, 1998: 187.0, 1997: 167.0, 1996: 97.0, 1995: 52.0,
-            1994: 145.0, 1993: 79.0, 1992: 183.0, 1991: 79.0,
-        }
-    }
-}
-
-
-
-# ===============================================================================
 # HELPER: Storm category from max wind (knots)
 # ===============================================================================
 
@@ -569,6 +536,29 @@ def _utc_now():
 
 
 
+def season_is_over(year, now=None):
+    """True once season `year` has ended (Nov 30, both basins). The site keeps
+    showing a finished season until the next one starts or has a storm, so
+    anything date-based asks this about the season on display, never about
+    today's calendar year."""
+    return (now or _utc_now()).date() > datetime(year, 11, 30).date()
+
+
+def season_is_final(current):
+    """Whether a get_current_season() result can be called final: the season
+    is over and none of its storms is still adding ACE."""
+    return season_is_over(current['year']) and not any(
+        d.get('is_active') for d in current.get('storm_details', {}).values())
+
+
+def season_as_of(year, now=None):
+    """The date to describe season `year` as of: now, or the end of Nov 30
+    once that season is over."""
+    now = now or _utc_now()
+    return datetime(year, 11, 30, 23, 59) if season_is_over(year, now) else now
+
+
+
 def _portable_strftime(dt, fmt):
     """strftime wrapper supporting %-m/%-d (no leading zero) portably.
 
@@ -656,12 +646,39 @@ def _build_track_dataset(basin_key):
             f"falling back to Tropycal's own fetch: {e}")
         url_kwargs = {}
 
-    return tracks.TrackDataset(
+    dataset = tracks.TrackDataset(
         basin=tropycal_basin,
         source='hurdat',
         include_btk=True,
         **url_kwargs,
     )
+    _drop_other_basin_storms(dataset, basin_key)
+    return dataset
+
+
+# ATCF basin codes each dashboard basin owns: storm IDs start with one.
+BASIN_ID_PREFIXES = {'atlantic': ('AL',), 'pacific': ('EP', 'CP')}
+
+
+def _drop_other_basin_storms(dataset, basin_key):
+    """Remove storms whose ID belongs to the other basin.
+
+    From Jan 1 until HURDAT2 covers the season that just ended, Tropycal
+    1.5.2 reads that season from an archive listing with an Atlantic-only
+    file pattern, whichever basin was asked for. The Pacific dataset then
+    also holds every Atlantic storm, which would add their ACE to the
+    Pacific season.
+    """
+    prefixes = BASIN_ID_PREFIXES[basin_key]
+    foreign = [sid for sid in dataset.data if not str(sid).startswith(prefixes)]
+    if not foreign:
+        return
+    for sid in foreign:
+        del dataset.data[sid]
+        dataset.data_interp.pop(sid, None)
+    dataset.keys = list(dataset.data)
+    dataset.keys_tors = [0] * len(dataset.keys)
+    logger.info(f"Dropped {len(foreign)} other-basin storms from the {basin_key} dataset: {', '.join(foreign)}")
 
 
 
@@ -710,13 +727,28 @@ def _get_storm(dataset, storm_id):
     return cache[storm_id]
 
 
+# A year with no system at all by this date (month, day) means NHC's listing
+# came back empty, not a quiet season: since 1991 the latest first system was
+# Jul 31 (Atlantic 2004) and Jul 3 (E/C Pacific 2024), as of Dec 2026.
+FIRST_SYSTEM_DEADLINE = (8, 15)
+
+
+def _has_season(dataset, year):
+    """Whether the dataset holds any system (named or not) for `year`; storm
+    IDs end in their season. Lets "no storms yet" be told apart from a
+    season that failed to load: Tropycal raises for both."""
+    return any(str(storm_id).endswith(str(year)) for storm_id in dataset.keys)
+
+
 def parse_hurdat2(basin_key, dataset=None):
     """Fetch historical storm data using Tropycal TrackDataset.
 
     Replaces manual HURDAT2 parsing with Tropycal library.
     Accepts an optional pre-built `dataset` (shared with get_current_season)
     to avoid downloading and parsing the same basin data twice per run.
-    Returns list of storm dicts matching the existing data structure.
+    Returns list of storm dicts matching the existing data structure. A
+    single unreadable storm is skipped; anything worse raises, so a failed
+    read can never be published as a season without storms.
     """
     tropycal_basin = _tropycal_basin_name(basin_key)
 
@@ -735,6 +767,9 @@ def parse_hurdat2(basin_key, dataset=None):
         # Iterate through all years from START_YEAR to current
         current_year = _utc_now().year
         for year in range(START_YEAR, current_year + 1):
+            if not _has_season(dataset, year):
+                logger.debug(f"No data for {year}")
+                continue
             try:
                 season = dataset.get_season(year)
 
@@ -772,14 +807,17 @@ def parse_hurdat2(basin_key, dataset=None):
                         # Extract synoptic-time wind readings for ACE calculation
                         wind_readings = _extract_synoptic_winds(storm_obj)
 
-                        # Landfall: completed seasons cache by bare id (track data
-                        # is immutable after post-season reanalysis). Current-season
-                        # storms key by id + last track time so each new advisory
-                        # invalidates the entry instead of serving stale landfalls.
-                        if storm_year < current_year:
+                        # Landfall: reanalyzed seasons cache by bare id (their track
+                        # data no longer changes). This season's and last season's
+                        # storms key by id + last track time + number of 'L' markers,
+                        # so a new advisory, or the reanalysis adding markers in the
+                        # following spring, invalidates the entry.
+                        if storm_year < current_year - 1:
                             cache_key = str(storm_id)
                         else:
-                            cache_key = f"cur:{storm_id}:{_last_track_stamp(storm_obj)}"
+                            markers = list(getattr(storm_obj, 'special', [])).count('L')
+                            cache_key = (f"cur:{storm_id}:{_last_track_stamp(storm_obj)}"
+                                         + (f"L{markers}" if markers else ''))
                             if _drop_stale_storm_keys(lf_cache, storm_id, cache_key, 'cur'):
                                 lf_cache_dirty = True
                         if cache_key in lf_cache:
@@ -813,9 +851,8 @@ def parse_hurdat2(basin_key, dataset=None):
                         continue
 
             except Exception as e:
-                # Season might not exist or have no data
-                logger.debug(f"No data for {year}: {e}")
-                continue
+                logger.error(f"Could not read the {year} season: {e}")
+                raise
 
         logger.info(f"Successfully loaded {len(storms)} storms from Tropycal")
         print(f"  ✓ Loaded {len(storms)} storms from {START_YEAR}-present via Tropycal")
@@ -833,8 +870,7 @@ def parse_hurdat2(basin_key, dataset=None):
     except Exception as e:
         logger.error(f"Error loading Tropycal data: {e}")
         print(f"  ✗ Error loading Tropycal data: {e}")
-        print(f"  → Using backup data (yearly totals only)")
-        return None
+        raise
 
 
 
@@ -919,7 +955,8 @@ def _season_storm_details(dataset, year, lf_cache, reanalyzed=False):
     objects, lf_dirty). Landfalls missing HURDAT2 'L' markers (preliminary
     best track) fall back to geographic detection, cached in `lf_cache`;
     lf_dirty says whether the cache needs saving. Raises if the dataset has
-    no such season, like Tropycal's get_season.
+    no such season, like Tropycal's get_season, or if every storm in it
+    fails to process.
 
     `reanalyzed` is for seasons NHC has already reanalyzed into HURDAT2:
     there a missing 'L' marker means no landfall, so there is no geographic
@@ -933,6 +970,7 @@ def _season_storm_details(dataset, year, lf_cache, reanalyzed=False):
     storm_details = {}
     season_storm_objs = []
     lf_dirty = False
+    failed = 0
     if not season.dict:
         return storms, storm_details, season_storm_objs, lf_dirty
 
@@ -1070,8 +1108,11 @@ def _season_storm_details(dataset, year, lf_cache, reanalyzed=False):
 
         except Exception as e:
             logger.warning(f"Error processing storm {storm_id}: {e}")
+            failed += 1
             continue
 
+    if failed == len(season.dict):
+        raise RuntimeError(f"Could not process every storm of the {year} season ({failed} failed)")
     return storms, storm_details, season_storm_objs, lf_dirty
 
 
@@ -1084,10 +1125,11 @@ def get_current_season(basin_key, dataset=None):
     pre-built `dataset` (shared with parse_hurdat2) to avoid downloading and
     parsing the same basin data twice per run.
 
-    Returns dict with: year, storms (name->ACE), storm_details (name->{ace, max_wind}), total
+    Returns dict with: year, storms (name->ACE), storm_details (name->{ace, max_wind}), total.
+    The season is empty only when the data loaded and holds no named storms
+    yet, between the season's start and Nov 30. Any failed read raises, and so
+    does a year with no system at all after FIRST_SYSTEM_DEADLINE.
     """
-    basin = BASINS[basin_key]
-    tropycal_basin = _tropycal_basin_name(basin_key)
     current_year = _utc_now().year
     today = _utc_now().date()
     if basin_key == 'atlantic':
@@ -1104,12 +1146,17 @@ def get_current_season(basin_key, dataset=None):
             print(f"Fetching current season data via Tropycal...")
             dataset = _build_track_dataset(basin_key)
 
+        if (today.month, today.day) > FIRST_SYSTEM_DEADLINE and not _has_season(dataset, current_year):
+            raise RuntimeError(f"No {basin_key} systems listed for {current_year}: the data is incomplete")
+
         # Load landfall cache for geo fallback results (keyed by storm_id + last track date)
         cs_lf_cache = _load_landfall_cache()
         cs_lf_dirty = False
 
         # During active season only try current year; off-season also checks prior year
         for year in years_to_try:
+            if not _has_season(dataset, year):
+                continue
             try:
                 storms, storm_details, season_storm_objs, dirty = _season_storm_details(
                     dataset, year, cs_lf_cache)
@@ -1132,27 +1179,21 @@ def get_current_season(basin_key, dataset=None):
                     }
 
             except Exception as e:
-                logger.debug(f"No data for {year} season: {e}")
-                continue
+                logger.error(f"Could not read the {year} season: {e}")
+                raise
 
         # No named storms found
         if in_active_season:
             logger.info(f"No storms yet for {current_year} season")
             print(f"  ℹ No storms yet for {current_year} season — returning empty season")
             return {'year': current_year, 'storms': {}, 'storm_details': {}, 'total': 0.0}
-        logger.info(f"No {current_year} storms found (likely off-season)")
-        print(f"  ℹ No {current_year} storms found (likely off-season)")
-        print(f"  → Using backup data...")
-        return _backup_current(basin_key)
+        raise RuntimeError(f"No named storms in the {current_year} or {current_year - 1} {basin_key} season: "
+                           f"the data is incomplete")
 
     except Exception as e:
         logger.error(f"Error fetching current season: {e}")
         print(f"  ✗ Error fetching current season via Tropycal: {e}")
-        if in_active_season:
-            print(f"  → Returning empty {current_year} season")
-            return {'year': current_year, 'storms': {}, 'storm_details': {}, 'total': 0.0}
-        print(f"  → Using backup data...")
-        return _backup_current(basin_key)
+        raise
 
 
 def get_completed_seasons(dataset, years):
@@ -1177,7 +1218,7 @@ def get_completed_season(dataset, year):
     per-storm extraction as the live season. Last season keeps estimated
     landfalls, since NHC's reanalysis lands in HURDAT2 during the following
     year; older seasons are treated as reanalyzed. None if the dataset has
-    no named storms for `year` or reading it fails."""
+    no named storms for `year`; a failed read raises."""
     lf_cache = _load_landfall_cache()
     season, lf_dirty = _completed_season(dataset, year, lf_cache)
     if lf_dirty:
@@ -1186,15 +1227,12 @@ def get_completed_season(dataset, year):
 
 
 def _completed_season(dataset, year, lf_cache):
-    try:
-        storms, details, storm_objs, lf_dirty = _season_storm_details(
-            dataset, year, lf_cache, reanalyzed=year < _utc_now().year - 1)
-    except Exception as e:
-        logger.warning(f"Could not load the {year} season for storm pages: {e}")
+    if not _has_season(dataset, year):
         return None, False
+    storms, details, storm_objs, lf_dirty = _season_storm_details(
+        dataset, year, lf_cache, reanalyzed=year < _utc_now().year - 1)
     if not storms:
         return None, lf_dirty
-        return None
     for d in details.values():
         d.update(is_active=False, spaghetti={}, spaghetti_cycles={})
     return {
@@ -1206,26 +1244,8 @@ def _completed_season(dataset, year, lf_cache):
     }, lf_dirty
 
 
-def _backup_current(basin_key):
-    """Fallback when Tropycal is unavailable/off-season. Yields the *real*
-    current year (not a hardcoded one, which would go stale every January —
-    see #98) with zero storms, plus an 'is_backup' flag so the dashboard can
-    show a visible staleness banner instead of presenting this silently as
-    live data.
-    """
-    backup = BACKUP_DATA[basin_key]
-    storms = backup['storms']
-    total = round(sum(storms.values()), 4)
-    # Build storm_details from backup (no max_wind available)
-    detail = {name: {'ace': ace, 'max_wind': 0} for name, ace in storms.items()}
-    year = _utc_now().year
-    print(f"  ⚠ Using backup data for {year} season ({len(storms)} storms, ACE={total:.2f})")
-    return {'year': year, 'storms': storms, 'storm_details': detail, 'total': total, 'is_backup': True}
-
-
-
 def build_current_storm_records(current):
-    """Build storm detail records from current season data (Tropycal or backup).
+    """Build storm detail records from current season data.
     Returns list of dicts compatible with historical_storms format."""
     records = []
     storm_details = current.get('storm_details', {})
@@ -1662,7 +1682,7 @@ def _date_reached_ace(storms, year, threshold):
     return last
 
 
-def _first_event_records(storms_by_year, current_storms, field, label, today, current_year):
+def _first_event_records(storms_by_year, current_storms, field, label, today, current_year, season_over=False):
     """Latest-first-hurricane / latest-first-major check for one basin."""
     firsts = {}
     for year, yr_storms in storms_by_year.items():
@@ -1693,6 +1713,8 @@ def _first_event_records(storms_by_year, current_storms, field, label, today, cu
                            f"{_portable_strftime(first, '%B %-d')}. Previous latest: {holder_text}."),
             }
         return None
+    if season_over:
+        return None  # a season that never had one set no "latest first" record
 
     record_this_year = datetime(current_year, record_date.month, record_date.day)
     days_left = (record_this_year.date() - today.date()).days
@@ -1714,11 +1736,35 @@ def _first_event_records(storms_by_year, current_storms, field, label, today, cu
     return None
 
 
-def calculate_records_in_play(historical_storms, basin_key, current_ace, target_date=None):
+def _finished_season_ace_records(storms_by_year, current_ace):
+    """Most / least ACE of any season, comparing whole-season totals."""
+    totals = calculate_yearly_totals([s for storms in storms_by_year.values() for s in storms])
+    low_year, high_year = min(totals, key=totals.get), max(totals, key=totals.get)
+    records = []
+    if current_ace < totals[low_year]:
+        records.append({
+            'status': 'set',
+            'title': f'Lowest ACE in a season since {START_YEAR}',
+            'detail': f"{current_ace:.1f} ACE. Previous low: {totals[low_year]:.1f} in {low_year}.",
+        })
+    if current_ace > totals[high_year]:
+        records.append({
+            'status': 'set',
+            'title': f'Most ACE in a season since {START_YEAR}',
+            'detail': f"{current_ace:.1f} ACE. Previous high: {totals[high_year]:.1f} in {high_year}.",
+        })
+    return records
+
+
+def calculate_records_in_play(historical_storms, basin_key, current_ace, target_date=None, season_year=None):
     """Season records the current season is setting or close to, compared
     with every completed season since START_YEAR: latest first hurricane,
     latest first major hurricane, lowest/highest ACE for the date, and
     fastest to 100 ACE. History only — never a forecast.
+
+    `season_year` is the season on display, when it can differ from the
+    calendar year. Once it is over nothing is still in play: only records it
+    set are returned, judged on whole-season totals.
 
     Returns a list of {'status': 'set' | 'in_play', 'title', 'detail'}
     dicts; empty when nothing is notable.
@@ -1726,7 +1772,9 @@ def calculate_records_in_play(historical_storms, basin_key, current_ace, target_
     if not historical_storms:
         return []
     today = target_date or _utc_now()
-    current_year = today.year
+    current_year = season_year or today.year
+    season_over = season_is_over(current_year, today)
+    today = season_as_of(current_year, today)
 
     storms_by_year = {}
     for s in historical_storms:
@@ -1738,11 +1786,13 @@ def calculate_records_in_play(historical_storms, basin_key, current_ace, target_
 
     records = []
     for field, label in (('hurricane_date', 'hurricane'), ('major_date', 'major hurricane')):
-        rec = _first_event_records(storms_by_year, current_storms, field, label, today, current_year)
+        rec = _first_event_records(storms_by_year, current_storms, field, label, today, current_year, season_over)
         if rec:
             records.append(rec)
 
-    sd = calculate_same_date_stats(historical_storms, basin_key, today)
+    if season_over:
+        records += _finished_season_ace_records(storms_by_year, current_ace)
+    sd = None if season_over else calculate_same_date_stats(historical_storms, basin_key, today)
     if sd and sd['day_of_season'] >= 30:
         ranked = sorted(sd['yearly_ace'].items(), key=lambda kv: kv[1])
         n = len(ranked) + 1
@@ -1825,12 +1875,17 @@ def _percentile(sorted_values, pct):
     return sorted_values[f] * (c - k) + sorted_values[c] * (k - f)
 
 
-def calculate_ace_pace(historical_storms, basin_key, as_of_date=None):
+def calculate_ace_pace(historical_storms, basin_key, as_of_date=None, season_total=None):
     """Build day-by-day cumulative ACE curves for the dashboard pace chart:
     historical climatology (mean/p25/p75, excluding the current season),
     this season's own cumulative curve (prorated up to `as_of_date`, using
     the same proration logic as calculate_same_date_stats), and last
-    season's complete curve.
+    season's complete curve. After the season, pass season_as_of(year) so the
+    curve is that season's, complete.
+
+    'season_total' (the dashboard's own total, passed in) and 'average_total'
+    cover whole seasons, including ACE after the last charted date. They are
+    only present once the season is over.
 
     Returns None if there is no historical data to build a climatology from.
     """
@@ -1882,6 +1937,17 @@ def calculate_ace_pace(historical_storms, basin_key, as_of_date=None):
 
     day_labels = [_portable_strftime(season_start + timedelta(days=d), '%b %-d') for d in range(total_days + 1)]
 
+    finished = {}
+    if season_is_over(current_year) and today_index == total_days:
+        totals = calculate_yearly_totals(historical_storms)
+        # Each point is ACE as of 00 UTC; let the last one take in all of Nov 30.
+        current_season[-1] = round(sum(_storm_ace_at_cutoff(s, datetime(current_year, 11, 30, 23, 59))
+                                       for s in storms_by_year.get(current_year, [])), 2)
+        finished = {
+            'season_total': round(totals.get(current_year, 0.0) if season_total is None else season_total, 2),
+            'average_total': round(sum(totals[y] for y in climatology_years) / len(climatology_years), 2),
+        }
+
     return {
         'day_labels': day_labels,
         'climatology_mean': climatology_mean,
@@ -1894,6 +1960,7 @@ def calculate_ace_pace(historical_storms, basin_key, as_of_date=None):
         'last_year': last_year,
         'years_used': len(climatology_years),
         'basin_key': basin_key,
+        **finished,
     }
 
 
@@ -1909,8 +1976,10 @@ def generate_insights(basin_key, current, yearly_totals, historical_storms, year
     current_year = current['year']
     storms = current['storms']
 
-    # Compute same-date historical stats once — used by multiple insights below
-    sd = calculate_same_date_stats(historical_storms or [], basin_key) if historical_storms else None
+    # Compute same-date historical stats once — used by multiple insights below.
+    # A finished season is compared with whole seasons instead.
+    season_over = season_is_over(current_year)
+    sd = calculate_same_date_stats(historical_storms, basin_key) if historical_storms and not season_over else None
 
     # 1. ACE Leader
     if storms:
@@ -1956,7 +2025,8 @@ def generate_insights(basin_key, current, yearly_totals, historical_storms, year
             f"| Full-season rank: #{full_rank} of {total_seasons} (season in progress)"
         )
     else:
-        insights.append(f"🏆 Historical Rank: #{full_rank} of {total_seasons} seasons since {START_YEAR}")
+        label = 'Final Rank' if season_is_final(current) else 'Historical Rank'
+        insights.append(f"🏆 {label}: #{full_rank} of {total_seasons} seasons since {START_YEAR}")
 
     # 5. Comparison to normal
     normal = basin['normal_ace']
@@ -2045,7 +2115,8 @@ def generate_insights(basin_key, current, yearly_totals, historical_storms, year
     last_year = current_year - 1
     if last_year in yearly_totals:
         last_year_total = yearly_totals[last_year]
-        insights.append(f"📅 Last Year ({last_year}) Final Total: {last_year_total:.1f} ACE")
+        label = 'Previous Season' if season_over else 'Last Year'
+        insights.append(f"📅 {label} ({last_year}) Final Total: {last_year_total:.1f} ACE")
 
     # 11. Highest single-storm ACE since START_YEAR. Computed dynamically
     # from historical_storms rather than a hardcoded reference value -- the
@@ -2066,7 +2137,7 @@ def generate_insights(basin_key, current, yearly_totals, historical_storms, year
 
     # 12. On this day in hurricane history
     if historical_storms:
-        on_this_day = find_storms_on_this_day(historical_storms)
+        on_this_day = [s for s in find_storms_on_this_day(historical_storms) if s['year'] != current_year]
         if on_this_day:
             top = on_this_day[0]
             others = len(on_this_day) - 1
@@ -2721,7 +2792,6 @@ def build_completed_season_payload(basin_key, season):
         'year': season['year'],
         'completed': True,
         'preseason': False,
-        'is_backup': False,
         'data_as_of': season.get('data_as_of'),
         'ace_total': season['total'],
         'storms': _payload_storms(season, {}),
@@ -2760,7 +2830,7 @@ def build_season_payload(basin_data):
         'basin_name': basin['name'],
         'year': year,
         'preseason': preseason,
-        'is_backup': bool(current.get('is_backup')),
+        'season_over': season_is_over(year),
         'data_as_of': current.get('data_as_of'),
         'ace_total': total,
         'normal_ace': basin['normal_ace'],
@@ -2775,11 +2845,19 @@ def build_season_payload(basin_data):
         'insights': basin_data['insights'],
         'records_in_play': basin_data.get('records_in_play'),
         'ace_pace': basin_data.get('ace_pace'),
-        'projection': get_season_projection(total, basin_key),
+        'projection': get_season_projection(total, basin_key, season_as_of(year).date()),
         'disturbances': fetch_nhc_disturbances(basin_key),
         'developing_systems': fetch_nhc_developing_systems(basin_key),
         'yearly_totals': yearly_totals,
     }
+
+
+def season_years_label(payloads):
+    """'2026', or '2026–2027' while the basins show different seasons (late
+    May: the Pacific's has begun, the Atlantic still shows last year's).
+    '' without payloads."""
+    years = sorted({p['year'] for p in payloads})
+    return '–'.join(str(y) for y in (years if len(years) < 2 else (years[0], years[-1])))
 
 
 def ensure_unique_page_slugs(payloads):

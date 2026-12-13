@@ -75,10 +75,16 @@ def render_storm_page_html(payload, storm, share_image=None, share_alt=None):
         season_link = (f'<a href="../history.html#{html_escape(payload["basin_key"])}" style="color:var(--accent)">'
                        f'See the {year} season in Season History</a>')
     else:
+        if payload.get('season_over'):  # finished, but still the season on the dashboard
+            tail = ("of the season's total. Track map, intensity timeline and landfalls from preliminary "
+                    "NOAA best-track data.")
+            verb = 'produced'
+        else:
+            tail = 'of the season so far. Track map, intensity timeline and landfalls, updated hourly from NOAA data.'
+            verb = 'has produced'
         description = html_escape(
-            f"{storm['name']} ({basin} {year}) {_wind_phrase(storm)} and has produced {storm['ace']:.1f} ACE, "
-            f"{storm['pct_of_season']:.0f}% of the season so far. Track map, intensity timeline and landfalls, "
-            "updated hourly from NOAA data.")
+            f"{storm['name']} ({basin} {year}) {_wind_phrase(storm)} and {verb} {storm['ace']:.1f} ACE, "
+            f"{storm['pct_of_season']:.0f}% {tail}")
         data_note = ('Current-season values are preliminary (NHC real-time best track) and are revised in '
                      'the post-season HURDAT2 release.')
         season_link = None

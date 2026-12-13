@@ -48,6 +48,7 @@ Scheduled to rebuild hourly May–November and every 3 hours December–April. G
 - **What Is ACE? page** — formula, worked example, NOAA thresholds, an ACE calculator (kt, mph, or km/h), and facts from the site's own data
 - **Similar seasons** — finds the 3 closest historical seasons by ACE accumulated through the same date
 - **Pace rank** — shows where this season ranks among all historical seasons at this same calendar date, alongside the full-season rank
+- **Finished season** — from the end of the season (Nov 30) until the next one starts or gets its first storm, the dashboard shows the last season as complete: full pace curve, final rank, whole-season records and no live-season wording
 - **ACE pace chart** — plots the season's cumulative ACE against historical climatology (mean and 25th/75th percentile band) and last year's pace
 - **On this day in hurricane history** — Season Insights surface the strongest historical storm (by ACE) active on today's calendar date in a past season
 - **NOAA classifications** — Below Normal / Near Normal / Above Normal / Extremely Active
@@ -201,7 +202,6 @@ Key constants, mostly in `ace_data.py` (`OUTPUT_FOLDER` is the one exception —
 | `OUTPUT_FOLDER` | Where HTML files are saved (default: `data/`) — defined in `ace_tracker.py` |
 | `LANDFALL_CACHE_PATH` | Path to the landfall geocoding cache (default: repo root) |
 | `BASINS` | Normal ACE values and average storm counts per basin |
-| `BACKUP_DATA` | Fallback season data used if NOAA is unreachable |
 | `SPAGHETTI_MODELS` | Forecast models drawn on active-storm maps |
 | `SPAGHETTI_MAX_RUN_LAG_HOURS` | A model whose latest run trails the storm's newest model run by more than this is left off the map (default: 24) |
 
@@ -210,10 +210,7 @@ Key constants, mostly in `ace_data.py` (`OUTPUT_FOLDER` is the one exception —
 ## Troubleshooting
 
 **Script can't fetch data**
-The tracker falls back to `BACKUP_DATA` automatically. You'll see:
-```
-✗ Error loading Tropycal data → Using backup data (yearly totals only)
-```
+The run stops with an error and writes no pages, at any time of year. There is no fallback data: on aceofcanes.com the last good version stays up, and the next scheduled run tries again. The publish step also refuses a build with fewer than 1,000 storm pages. A quiet preseason, when the data loads but no storm has formed yet, publishes normally; after August 15, a year with no system at all counts as missing data.
 
 **Landfall cache miss on first CI run**
 The `landfall_cache.json` is built on the first run and cached by GitHub Actions. The first run after a fresh clone will geocode all historical storms (~1 min extra). Every subsequent run reads from cache.

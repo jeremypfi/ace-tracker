@@ -20,6 +20,7 @@ from unittest import mock
 
 import ace_data
 import ace_cards
+import ace_html
 from ace_storm_pages import render_storm_page_html
 import ace_feeds
 from ace_data import (
@@ -1060,6 +1061,13 @@ class TestHTMLGeneration(unittest.TestCase):
     broken f-strings in generate_dashboard_html / generate_history_html without
     requiring a live Tropycal / network call."""
 
+    @staticmethod
+    def _yearly_stats(yearly_totals):
+        """One storm a season, carrying the season's whole ACE."""
+        return calculate_yearly_stats(
+            [{'id': f'AL01{y}', 'name': 'Katrina', 'year': y, 'max_wind': 150, 'ace': ace, 'category': 'Cat 5',
+              'duration_days': 8} for y, ace in yearly_totals.items()])
+
     def _make_basin_data(self):
         """Minimal basin_data fixture that exercises both pages."""
         storms = [
@@ -1102,6 +1110,7 @@ class TestHTMLGeneration(unittest.TestCase):
                 'total': 0.41,
             },
             'yearly_totals': yearly_totals,
+            'yearly_stats': self._yearly_stats(yearly_totals),
             'historical_storms': storms,
             'insights': ['ACE Leader: Arthur with 0.4 ACE'],
         }]
@@ -1239,7 +1248,8 @@ class TestHistoryDecadeFilterAndReports(unittest.TestCase):
     def _history(self, basin_key='atlantic'):
         basin_data = TestHTMLGeneration()._make_basin_data()
         basin_data[0]['basin_key'] = basin_key
-        basin_data[0]['yearly_totals'] = {1995: 227.1, 2005: 245.0, 2024: 161.6, 2025: 130.8}
+        basin_data[0]['yearly_stats'] = TestHTMLGeneration._yearly_stats(
+            {1995: 227.1, 2005: 245.0, 2024: 161.6, 2025: 130.8})
         return generate_history_html(basin_data)
 
     def test_decade_label(self):
@@ -1723,8 +1733,10 @@ class TestHonestyLabels(unittest.TestCase):
         self.assertNotIn('class="prelim"', past[:past.index('</tr>')])
 
     def test_what_is_ace_fact_is_preliminary(self):
-        html = generate_about_html(self._data())
-        self.assertIn('ACE</b> so far (preliminary;', html)
+        for now, text in ((datetime(2026, 10, 3), 'ACE</b> so far (preliminary;'),
+                          (datetime(2027, 1, 2), 'ACE</b> (preliminary;')):
+            with mock.patch.object(ace_data, '_utc_now', return_value=now):
+                self.assertIn(text, generate_about_html(self._data()))
 
     def test_landfall_share_insight_labels(self):
         bd = self._data()[0]
@@ -1919,7 +1931,6 @@ class TestBuildSeasonPayload(unittest.TestCase):
         self.assertEqual(p['total_seasons'], 4)
         self.assertEqual(p['disturbances'], [{'area': 'a'}])
         self.assertFalse(p['preseason'])
-        self.assertFalse(p['is_backup'])
 
     def test_preseason_has_no_storms_or_rank(self):
         def empty(bd):
@@ -2408,11 +2419,11 @@ class TestStormPages(unittest.TestCase):
             with open(os.path.join(tmp, 'storm', 'arthur-2026.html')) as f:
                 self.assertIn('https://aceofcanes.com/ace_preview.png', f.read())
 
-    def test_preseason_and_placeholder_data_get_no_pages(self):
+    def test_preseason_gets_no_pages(self):
         import tempfile
         from ace_tracker import write_storm_pages
         p = self._payload()
-        p['is_backup'] = True
+        p['preseason'] = True
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(write_storm_pages([p], tmp, self.NOW), [])
             self.assertEqual(os.listdir(os.path.join(tmp, 'storm')), [])
@@ -2676,8 +2687,9 @@ class FakeStorm:
 
 
 class FakeDataset:
-    """Minimal Tropycal TrackDataset. get_season raises for a year with no
-    storms, like Tropycal does; get_storm raises for an id in `broken`."""
+    """Minimal Tropycal TrackDataset. `keys` lists every storm id and
+    get_season raises for a year with no storms, like Tropycal does;
+    get_storm raises for an id in `broken`."""
 
     def __init__(self, storms, broken=()):
         self._storms = {s.id: s for s in storms}
@@ -2687,6 +2699,7 @@ class FakeDataset:
             self._seasons.setdefault(s.year, []).append(s.id)
         for sid, year in self._broken:
             self._seasons.setdefault(year, []).append(sid)
+        self.keys = [sid for ids in self._seasons.values() for sid in ids]
 
     def get_season(self, year):
         if year not in self._seasons:
@@ -2767,9 +2780,16 @@ class TestParseHurdat2Fixtures(unittest.TestCase):
         storms, _, _ = self._run(dataset, {'AL011991': []})
         self.assertEqual([s['id'] for s in storms], ['AL011991'])
 
-    def test_dataset_build_failure_returns_none_for_backup(self):
-        with mock.patch.object(ace_data, '_build_track_dataset', side_effect=RuntimeError('down')):
-            self.assertIsNone(ace_data.parse_hurdat2('atlantic'))
+    def test_dataset_build_failure_is_raised(self):
+        with mock.patch.object(ace_data, '_build_track_dataset', side_effect=RuntimeError('down')), \
+             self.assertRaisesRegex(RuntimeError, 'down'):
+            ace_data.parse_hurdat2('atlantic')
+
+    def test_unreadable_season_is_raised_not_skipped(self):
+        dataset = FakeDataset([FakeStorm('AL011991', 'ANA', self.ANA_1991)])
+        with mock.patch.object(dataset, 'get_season', side_effect=KeyError('wmo_basin')), \
+             self.assertRaises(KeyError):
+            self._run(dataset, {})
 
 
 class TestGetCurrentSeasonFixtures(unittest.TestCase):
@@ -2843,17 +2863,33 @@ class TestGetCurrentSeasonFixtures(unittest.TestCase):
         result, _, _, _ = self._run(FakeDataset([self.one]))
         self.assertEqual(result, {'year': 2026, 'storms': {}, 'storm_details': {}, 'total': 0.0})
 
-    def test_off_season_with_no_storms_uses_flagged_backup(self):
-        result, _, _, _ = self._run(FakeDataset([self.one]), today=datetime(2027, 1, 15))
-        self.assertTrue(result['is_backup'])
-        self.assertEqual(result['year'], 2027)
+    def test_off_season_with_no_storms_fails(self):
+        # Off-season the finished season must be there; without it the data is incomplete.
+        with self.assertRaisesRegex(RuntimeError, 'No named storms in the 2027 or 2026'):
+            self._run(FakeDataset([self.one]), today=datetime(2027, 1, 15))
 
-    def test_tropycal_failure_in_season_returns_empty_not_backup(self):
-        with mock.patch.object(ace_data, '_utc_now', return_value=datetime(2026, 10, 3, 12)), \
-             mock.patch.object(ace_data, '_build_track_dataset', side_effect=RuntimeError('down')):
-            result = ace_data.get_current_season('atlantic')
-        self.assertEqual(result['storms'], {})
-        self.assertNotIn('is_backup', result)
+    def test_dataset_failure_is_raised_all_year(self):
+        for today in (datetime(2026, 10, 3, 12), datetime(2026, 12, 12), datetime(2027, 1, 2)):
+            with self.subTest(today), \
+                 mock.patch.object(ace_data, '_utc_now', return_value=today), \
+                 mock.patch.object(ace_data, '_build_track_dataset', side_effect=RuntimeError('down')), \
+                 self.assertRaisesRegex(RuntimeError, 'down'):
+                ace_data.get_current_season('atlantic')
+
+    def test_unexpected_error_reading_the_season_is_raised(self):
+        dataset = FakeDataset([self.bertha])
+        for today in (datetime(2026, 10, 3, 12), datetime(2026, 12, 12)):
+            with self.subTest(today), \
+                 mock.patch.object(dataset, 'get_season', side_effect=KeyError('wmo_basin')), \
+                 self.assertRaises(KeyError):
+                self._run(dataset, today=today)
+
+    def test_season_whose_every_storm_fails_is_raised(self):
+        # One unreadable storm is skipped; all of them means the read failed.
+        with self.assertRaisesRegex(RuntimeError, 'every storm'):
+            self._run(FakeDataset([], broken=[('EP022026', 2026), ('EP032026', 2026)]))
+        result, _, _, _ = self._run(FakeDataset([self.bertha], broken=[('EP032026', 2026)]))
+        self.assertEqual(set(result['storms']), {'Bertha'})
 
 
 class TestCompletedSeasonPages(unittest.TestCase):
@@ -2879,7 +2915,8 @@ class TestCompletedSeasonPages(unittest.TestCase):
             return ace_data.get_completed_season(dataset, year)
 
     def test_uses_live_extraction_and_nothing_is_active(self):
-        season = self._completed(FakeDataset([self.bertha, self.recent]), 2026)
+        with mock.patch.object(ace_data, '_utc_now', return_value=datetime(2027, 6, 15)):
+            season = self._completed(FakeDataset([self.bertha, self.recent]), 2026)
         self.assertEqual(season['year'], 2026)
         self.assertEqual(set(season['storms']), {'Bertha', 'Recent'})
         bertha = season['storm_details']['Bertha']
@@ -3038,6 +3075,362 @@ class TestStormPageRollover(unittest.TestCase):
         _, pages, sitemap = self._build(datetime(2027, 1, 15, 12))
         self.assertEqual(pages, self.PAGES_2026)
         self.assertEqual(sitemap.count('/storm/fay-2026.html'), 1)
+
+
+class TestFinishedSeason(unittest.TestCase):
+    """From Nov 30 until the next season is displayed, the site shows the
+    displayed season as finished, whatever the calendar year."""
+
+    PAGES = ('ACE_Dashboard.html', 'history.html', 'what-is-ace.html', 'feed.xml', 'api/v1/season.json')
+    LIVE_WORDING = ('ACE/day', 'What Would It Take', 'season in progress', 'Season in progress', 'Pace rank',
+                    'through Jan', 'through Dec', 'through May', 'ACE to Date', 'Normal for Today',
+                    'so far', 'early season', 'Records in Play', 'for the date')
+
+    @classmethod
+    def setUpClass(cls):
+        import tempfile
+        import ui_fixture_site
+        cls.tmp = tempfile.mkdtemp()
+        cards = os.path.join(cls.tmp, 'cards')
+        late = [FakeStorm('AL122026', 'LATE', [
+            (datetime(2026, 12, 5) + timedelta(hours=6 * i), 'TS', 60, 30.0, -50.0) for i in range(8)])]
+        cls.sites = {}
+        for key, now, extra in (
+                ('dec', datetime(2026, 12, 12, 15), None),
+                ('jan', datetime(2027, 1, 2, 15), None),
+                ('may', datetime(2027, 5, 20, 15), None),
+                ('jun', datetime(2027, 6, 5, 15), None),
+                ('late', datetime(2027, 1, 2, 15), {'atlantic': late})):
+            out = ui_fixture_site.build(os.path.join(cls.tmp, key), quiet=True, now=now,
+                                        extra_storms=extra, card_cache=cards)
+            site = {}
+            for page in cls.PAGES + ('storm/fay-2026.html',):
+                with open(os.path.join(out, page), encoding='utf-8') as f:
+                    site[page] = f.read()
+            dash = site['ACE_Dashboard.html']
+            site['pace'] = json.loads(dash.split('var ACE_PACE=')[1].split(';\n')[0])
+            atl, pac = dash.split('<div class="basin-card', 2)[1:]
+            site['atlantic'], site['pacific'] = atl, pac.split('<div class="sources">')[0]
+            site['api'] = json.loads(site['api/v1/season.json'])['basins']
+            cls.sites[key] = site
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def _assert_finished(self, section, rank):
+        for phrase in self.LIVE_WORDING:
+            self.assertNotIn(phrase, section)
+        self.assertIn('Season complete', section)
+        self.assertIn(f'Final Rank: #{rank} of 36 seasons since 1991', section)
+
+    def test_dashboard_shows_the_season_as_finished(self):
+        for key in ('dec', 'jan'):
+            with self.subTest(key):
+                self._assert_finished(self.sites[key]['atlantic'], 2)
+                self._assert_finished(self.sites[key]['pacific'], 22)
+                for basin in ('atlantic', 'pacific'):
+                    self.assertEqual(self.sites[key]['api'][basin]['year'], 2026)
+
+    def test_pacific_moves_to_the_new_season_while_the_atlantic_stays_finished(self):
+        may = self.sites['may']
+        self._assert_finished(may['atlantic'], 2)
+        self.assertEqual((may['api']['atlantic']['year'], may['api']['pacific']['year']), (2026, 2027))
+        self.assertIn('2027 season is underway', may['pacific'])
+        self.assertIn('Day 6 of 200', may['pacific'])
+        self.assertIn('ACE to Date', may['pacific'])
+
+    def test_both_basins_show_the_new_season_in_june(self):
+        june = self.sites['jun']
+        for basin in ('atlantic', 'pacific'):
+            self.assertEqual(june['api'][basin]['year'], 2027)
+            self.assertIn('2027 season is underway', june[basin])
+            self.assertEqual(june['pace'][basin]['current_year'], 2027)
+
+    def test_pace_chart_is_the_full_finished_season(self):
+        for key, basins in (('dec', ('atlantic', 'pacific')), ('jan', ('atlantic', 'pacific')), ('may', ('atlantic',))):
+            for basin in basins:
+                with self.subTest(key=key, basin=basin):
+                    pace = self.sites[key]['pace'][basin]
+                    self.assertEqual((pace['current_year'], pace['last_year']), (2026, 2025))
+                    self.assertNotIn(None, pace['current_season'])
+                    self.assertEqual(pace['today_index'], len(pace['day_labels']) - 1)
+                    self.assertAlmostEqual(pace['season_total'],
+                                           self.sites[key]['api'][basin]['ace_total'], delta=0.02)
+        self.assertNotIn('season_total', self.sites['may']['pace']['pacific'])
+
+    def test_december_storm_counts_toward_its_season(self):
+        base, late = self.sites['jan'], self.sites['late']
+        added = round(8 * 60 * 60 / 10000, 2)
+        self.assertAlmostEqual(late['api']['atlantic']['ace_total'],
+                               base['api']['atlantic']['ace_total'] + added, delta=0.011)
+        self.assertEqual(late['api']['atlantic']['named_storms'], 5)
+        self.assertEqual(late['api']['atlantic']['rank'], 1)
+        self.assertIn('Final Rank: #1 of 36', late['atlantic'])
+        self.assertAlmostEqual(late['pace']['atlantic']['season_total'],
+                               late['api']['atlantic']['ace_total'], delta=0.02)
+        self.assertIn('ACE came later', late['atlantic'])
+        self.assertNotIn('ACE came later', base['atlantic'])
+
+    def test_other_pages_drop_live_wording(self):
+        for key in ('dec', 'jan'):
+            for page in ('history.html', 'what-is-ace.html', 'feed.xml', 'storm/fay-2026.html'):
+                with self.subTest(key=key, page=page):
+                    for phrase in ('Season in progress"', 'season so far', '</b> so far', 'currently active'):
+                        self.assertNotIn(phrase, self.sites[key][page])
+        # The Pacific's new season is live again, the Atlantic's is not.
+        history = self.sites['may']['history.html']
+        self.assertEqual(history.count('title="Season in progress"'), 1)
+        self.assertIn('finished at <b>13.1 ACE</b>', self.sites['may']['what-is-ace.html'])
+        self.assertIn('is at <b>0.0 ACE</b> so far', self.sites['may']['what-is-ace.html'])
+
+    def test_busiest_season_fact_includes_the_finished_season(self):
+        # With Late, 2026 is the Atlantic's busiest fixture season.
+        self.assertIn('season since 1991 was <b>2026</b>', self.sites['late']['what-is-ace.html'])
+
+    def test_share_text_names_each_basins_own_season(self):
+        self.assertIn('content="2026 season: Atlantic 13.1 ACE, E/C Pacific 8.7 ACE"',
+                      self.sites['jan']['ACE_Dashboard.html'])
+        self.assertIn('content="Hurricane season ACE: Atlantic 2026 13.1, E/C Pacific 2027 0.0"',
+                      self.sites['may']['ACE_Dashboard.html'])
+
+    def test_titles_cover_both_seasons_when_basins_differ(self):
+        for key, label in (('jan', '2026'), ('may', '2026–2027'), ('jun', '2027')):
+            with self.subTest(key):
+                dash = self.sites[key]['ACE_Dashboard.html']
+                self.assertIn(f'<title>{label} Hurricane Season ACE Tracker', dash)
+                self.assertIn(f'content="Track the {label} Atlantic and Eastern Pacific', dash)
+                self.assertIn(f'<title>Ace of Canes: {label} Hurricane Season ACE</title>', self.sites[key]['feed.xml'])
+
+
+class TestSeasonAsOf(unittest.TestCase):
+    """season_is_over() / season_as_of(): the one place that decides it."""
+
+    def test_boundaries(self):
+        for now, over in ((datetime(2026, 11, 30, 23, 59), False), (datetime(2026, 12, 1), True),
+                          (datetime(2027, 1, 2), True), (datetime(2026, 10, 11), False)):
+            self.assertEqual(ace_data.season_is_over(2026, now), over, now)
+        self.assertFalse(ace_data.season_is_over(2027, datetime(2027, 1, 15)))  # January storm: new season shown
+
+    def test_as_of_is_now_until_the_season_ends(self):
+        now = datetime(2026, 10, 11, 15)
+        self.assertEqual(ace_data.season_as_of(2026, now), now)
+        self.assertEqual(ace_data.season_as_of(2026, datetime(2027, 1, 2)).date(), datetime(2026, 11, 30).date())
+
+
+class TestFinishedSeasonPace(unittest.TestCase):
+    """The finished season's chart and its stat boxes agree with the headline."""
+
+    @staticmethod
+    def _storm(year, start, end, ace):
+        return {'id': f'AL01{year}', 'name': 'Erin', 'year': year, 'ace': ace, 'start_date': start, 'end_date': end}
+
+    def _pace(self, storms, total):
+        history = [self._storm(y, datetime(y, 8, 1), datetime(y, 8, 9), 50.0) for y in range(1991, 2026)]
+        with mock.patch.object(ace_data, '_utc_now', return_value=datetime(2027, 1, 2)):
+            return calculate_ace_pace(history + storms, 'atlantic', ace_data.season_as_of(2026), season_total=total)
+
+    def test_storm_ending_on_nov_30_is_complete_on_the_chart(self):
+        storm = self._storm(2026, datetime(2026, 11, 26, 12), datetime(2026, 11, 30, 18), 8.0)
+        pace = self._pace([storm], 8.0)
+        self.assertEqual(pace['current_season'][-1], 8.0)
+        self.assertNotIn('came later', ace_html._ace_pace_html(pace, 'atlantic'))
+
+    def test_december_ace_is_noted(self):
+        storm = self._storm(2026, datetime(2026, 12, 5), datetime(2026, 12, 8), 3.0)
+        self.assertIn('about 3.0 ACE came later', ace_html._ace_pace_html(self._pace([storm], 3.0), 'atlantic'))
+
+    def test_season_box_uses_the_headline_total(self):
+        # NHC's reanalysis can add an unnamed storm the dashboard does not list.
+        storm = self._storm(2026, datetime(2026, 9, 1), datetime(2026, 9, 5), 14.4)
+        pace = self._pace([storm], 13.09)
+        self.assertEqual(pace['season_total'], 13.09)
+
+
+class TestStillActiveInDecember(unittest.TestCase):
+    """A storm still adding ACE after Nov 30: nothing is called final yet."""
+
+    def _texts(self, active):
+        bd = TestHTMLGeneration()._make_basin_data()[0]
+        bd['current']['storm_details']['Arthur']['is_active'] = active
+        bd['yearly_stats'] = calculate_yearly_stats(bd['historical_storms'])
+        with mock.patch.object(ace_data, '_utc_now', return_value=datetime(2026, 12, 12)):
+            insights = generate_insights('atlantic', bd['current'], bd['yearly_totals'],
+                                         bd['historical_storms'], bd['yearly_stats'])
+            return ' '.join(insights), generate_about_html([bd])
+
+    def test_final_only_once_no_storm_is_active(self):
+        insights, about = self._texts(active=True)
+        self.assertIn('Historical Rank: #', insights)
+        self.assertIn('ACE</b> so far (preliminary;', about)
+        insights, about = self._texts(active=False)
+        self.assertIn('Final Rank: #', insights)
+        self.assertIn('season finished at <b>', about)
+
+
+class TestFinishedSeasonRecords(unittest.TestCase):
+    """Records for a finished season compare whole seasons, and never invent
+    one from the calendar date the page was built on."""
+
+    @staticmethod
+    def _storm(year, start, ace, hurricane=True, days=10):
+        return {'id': f'AL01{year}', 'name': 'Erin', 'year': year, 'ace': ace, 'max_wind': 80,
+                'category': 'Cat 1', 'start_date': start, 'end_date': start + timedelta(days=days),
+                'formation_date': start, 'hurricane_date': start if hurricane else None, 'major_date': None}
+
+    def _records(self, current, now=datetime(2027, 1, 2)):
+        history = [self._storm(y, datetime(y, 8, 1), 90.0 + y % 10) for y in range(1991, 2026)]
+        history += current
+        return calculate_records_in_play(history, 'atlantic', sum(s['ace'] for s in current), now, season_year=2026)
+
+    def test_no_fastest_to_100_record_from_the_build_date(self):
+        # Reached 100 in October; Jan 2 must not be read as the date it did.
+        records = self._records([self._storm(2026, datetime(2026, 10, 1), 95.0),
+                                 dict(self._storm(2026, datetime(2026, 10, 12), 20.0), id='AL022026')])
+        self.assertFalse([r for r in records if '100 ACE' in r['title']])
+
+    def test_whole_season_totals_are_compared(self):
+        records = self._records([self._storm(2026, datetime(2026, 8, 1), 300.0)])
+        top = next(r for r in records if 'Most ACE' in r['title'])
+        self.assertEqual(top['title'], 'Most ACE in a season since 1991')
+        self.assertIn('300.0 ACE. Previous high: 99.0 in 1999', top['detail'])
+        self.assertTrue(all(r['status'] == 'set' for r in records))
+
+    def test_season_without_a_hurricane_is_not_a_latest_first_hurricane(self):
+        records = self._records([self._storm(2026, datetime(2026, 8, 1), 5.0, hurricane=False)])
+        self.assertEqual([r['title'] for r in records], ['Lowest ACE in a season since 1991'])
+
+    def test_panel_heading(self):
+        html = _records_in_play_html([{'status': 'set', 'title': 'T', 'detail': 'D'}], season_over=True)
+        self.assertIn('Season Records', html)
+        self.assertNotIn('in Play', html)
+
+
+class TestOtherBasinStormsDropped(unittest.TestCase):
+    """From Jan 1 until HURDAT2 covers last season, Tropycal's Pacific
+    dataset also holds that season's Atlantic storms."""
+
+    def _build(self, basin_key, ids):
+        dataset = mock.Mock(data={i: {} for i in ids}, keys=list(ids), keys_tors=[0] * len(ids), data_interp={})
+        with mock.patch.object(ace_data, 'find_latest_hurdat_files', side_effect=OSError('offline')), \
+             mock.patch.object(ace_data.tracks, 'TrackDataset', return_value=dataset):
+            return ace_data._build_track_dataset(basin_key)
+
+    def test_pacific_dataset_keeps_only_pacific_storms(self):
+        ds = self._build('pacific', ['EP012026', 'AL012026', 'CP012026', 'AL022026'])
+        self.assertEqual(list(ds.data), ['EP012026', 'CP012026'])
+        self.assertEqual(ds.keys, ['EP012026', 'CP012026'])
+        self.assertEqual(len(ds.keys_tors), 2)
+
+    def test_atlantic_dataset_keeps_only_atlantic_storms(self):
+        ds = self._build('atlantic', ['AL012026', 'EP012026'])
+        self.assertEqual(list(ds.data), ['AL012026'])
+
+
+class TestLandfallCacheAcrossNewYear(unittest.TestCase):
+    """Last season's landfalls must not be cached as final before NHC's
+    reanalysis adds the HURDAT2 'L' markers."""
+
+    def _landfall(self, storm, cache, now):
+        with mock.patch.object(ace_data, '_utc_now', return_value=now), \
+             mock.patch.object(ace_data, '_load_landfall_cache', return_value=cache), \
+             mock.patch.object(ace_data, '_save_landfall_cache'), \
+             mock.patch.object(ace_data, '_reverse_geocode', return_value='Florida'):
+            return ace_data.parse_hurdat2('atlantic', dataset=FakeDataset([storm]))[0]['landfall']
+
+    def test_markers_added_after_new_year_are_picked_up(self):
+        points = [(datetime(2026, 9, 1, 0), 'HU', 90, 25.0, -80.0), (datetime(2026, 9, 1, 6), 'HU', 80, 26.0, -81.0)]
+        cache = {}
+        before = FakeStorm('AL012026', 'ANA', points)
+        self.assertEqual(self._landfall(before, cache, datetime(2026, 12, 30)), [])
+        self.assertEqual(self._landfall(before, cache, datetime(2027, 1, 2)), [])
+        reanalyzed = FakeStorm('AL012026', 'ANA', points, special=['', 'L'])
+        self.assertEqual(self._landfall(reanalyzed, cache, datetime(2027, 4, 15)), [('Florida', 'Cat 1')])
+        self.assertEqual(self._landfall(reanalyzed, cache, datetime(2028, 2, 1)), [('Florida', 'Cat 1')])
+
+
+class TestOutageNeverPublishes(unittest.TestCase):
+    """A failed data read fails the run, so the last good site stays up; a
+    quiet preseason still publishes."""
+
+    DATES = {'in season': datetime(2026, 10, 11, 15), 'off-season': datetime(2026, 12, 12, 15),
+             'after New Year': datetime(2027, 1, 2, 15), 'preseason': datetime(2027, 5, 20, 15)}
+
+    @classmethod
+    def setUpClass(cls):
+        import tempfile
+        cls.tmp = tempfile.mkdtemp()
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def _build(self, now, data_error=()):
+        import ui_fixture_site
+        out = os.path.join(self.tmp, 'site')
+        ui_fixture_site.build(out, quiet=True, now=now, card_cache=os.path.join(self.tmp, 'cards'),
+                              data_error=data_error)
+        return out
+
+    def test_one_or_both_basins_down_fails_the_run_all_year(self):
+        for when, now in self.DATES.items():
+            for down in (('atlantic',), ('pacific',), ('atlantic', 'pacific')):
+                with self.subTest(when=when, down=down):
+                    with self.assertRaisesRegex(OSError, 'NOAA unreachable'):
+                        self._build(now, down)
+                    self.assertEqual(os.listdir(os.path.join(self.tmp, 'site')), [])  # nothing written
+
+    def test_history_with_missing_seasons_fails_the_run(self):
+        import ace_tracker
+        storms = [{'year': y, 'ace': 1.0} for y in range(1991, 2026) if y not in (2003, 2004)]
+        with self.assertRaisesRegex(RuntimeError, 'no storms for 2003, 2004'):
+            ace_tracker.check_history('atlantic', storms, 2026)
+        with self.assertRaisesRegex(RuntimeError, 'atlantic'):
+            ace_tracker.check_history('atlantic', [], 2026)
+        ace_tracker.check_history('atlantic', storms + [{'year': 2003}, {'year': 2004}], 2026)
+        # NHC can clear last season's live files before HURDAT2 covers it.
+        with self.assertRaisesRegex(RuntimeError, 'no storms for 2026'):
+            ace_tracker.check_history('atlantic', storms + [{'year': 2003}, {'year': 2004}], 2027)
+
+    def test_quiet_preseason_still_publishes(self):
+        for now, years in ((datetime(2027, 5, 20, 15), (2026, 2027)), (datetime(2027, 6, 5, 15), (2027, 2027))):
+            with self.subTest(now):
+                with open(os.path.join(self._build(now), 'api', 'v1', 'season.json')) as f:
+                    basins = json.load(f)['basins']
+                self.assertEqual((basins['atlantic']['year'], basins['pacific']['year']), years)
+                self.assertEqual(basins['pacific']['storms'], [])
+                self.assertTrue(basins['pacific']['preseason'])
+                self.assertIs(basins['pacific']['is_backup_data'], False)
+
+    def test_empty_nhc_listing_is_not_a_quiet_season(self):
+        # NHC's folder can answer normally but list nothing: Tropycal then
+        # loads only finished seasons and raises nothing.
+        storms = [FakeStorm('AL012025', 'ERIN', [
+            (datetime(2025, 8, 1) + timedelta(hours=6 * i), 'TS', 50, 30.0, -50.0) for i in range(4)])]
+        for basin in ('atlantic', 'pacific'):
+            for now, fails in ((datetime(2026, 7, 31, 12), False), (datetime(2026, 8, 15, 12), False),
+                               (datetime(2026, 8, 16, 12), True), (datetime(2026, 10, 11, 15), True),
+                               (datetime(2026, 12, 12, 15), True), (datetime(2026, 12, 31, 23), True)):
+                with self.subTest(basin=basin, now=now), mock.patch.object(ace_data, '_utc_now', return_value=now):
+                    if fails:
+                        with self.assertRaisesRegex(RuntimeError, f'No {basin} systems listed for 2026'):
+                            ace_data.get_current_season(basin, dataset=FakeDataset(storms))
+                    else:
+                        self.assertEqual(ace_data.get_current_season(basin, dataset=FakeDataset(storms))['storms'], {})
+
+    def test_smoke_test_floor_on_storm_pages(self):
+        import smoke_test
+        out = self._build(self.DATES['in season'])
+        pages = len(os.listdir(os.path.join(out, 'storm')))
+        self.assertEqual(smoke_test.check(out), [])
+        self.assertEqual(smoke_test.check(out, pages), [])
+        self.assertEqual(smoke_test.check(out, pages + 1),
+                         [f'only {pages} storm pages, expected at least {pages + 1}'])
+
+    def test_publish_workflow_passes_the_floor(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, '.github', 'workflows', 'publish.yml')) as f:
+            self.assertIn('python smoke_test.py data --min-storm-pages 1000\n', f.read())
 
 
 class TestHurdatDownloadFixtures(unittest.TestCase):
