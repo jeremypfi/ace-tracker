@@ -1,7 +1,8 @@
 version: 2
 updates:
-  # Python dependencies
-  - package-ecosystem: "pip"
+  # Python dependencies. "uv", not "pip": the lockfiles are compiled with
+  # `uv pip compile --universal`, and only the uv updater keeps that option.
+  - package-ecosystem: "uv"
     directory: "/"
     schedule:
       interval: "weekly"
@@ -9,6 +10,10 @@ updates:
       time: "09:00"
       timezone: "America/Chicago"
     open-pull-requests-limit: 5
+    # Include packages our dependencies pull in (numpy, pandas, requests...).
+    # Without this they would stay at their locked version until a security fix.
+    allow:
+      - dependency-type: "all"
     labels:
       - "dependencies"
     # Group all non-major updates into one PR to reduce noise
