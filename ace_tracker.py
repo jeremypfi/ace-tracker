@@ -43,6 +43,7 @@ from ace_data import (
     calculate_yearly_stats,
     calculate_ace_pace,
     calculate_records_in_play,
+    season_as_of,
     fetch_tcr_reports,
     generate_insights,
     generate_discord_text,
@@ -115,14 +116,14 @@ def process_basin(basin_key):
     if historical_storms:
         yearly_totals = calculate_yearly_totals(historical_storms)
         yearly_stats = calculate_yearly_stats(historical_storms)
-        ace_pace = calculate_ace_pace(historical_storms, basin_key)
     else:
         yearly_totals = BACKUP_DATA[basin_key]['yearly_totals']
         yearly_stats = None
-        ace_pace = None
 
     # Get current season
     current = get_current_season(basin_key, dataset=shared_dataset)
+    ace_pace = (calculate_ace_pace(historical_storms, basin_key, season_as_of(current['year']))
+                if historical_storms else None)
 
     # Finished seasons the dashboard no longer shows still need their storm
     # pages, or every link shared during the season 404s (#158). Off-season
@@ -135,7 +136,8 @@ def process_basin(basin_key):
 
     # Generate insights
     insights = generate_insights(basin_key, current, yearly_totals, historical_storms, yearly_stats)
-    records_in_play = calculate_records_in_play(historical_storms, basin_key, current['total'])
+    records_in_play = calculate_records_in_play(historical_storms, basin_key, current['total'],
+                                                season_year=current['year'])
 
     # Generate discord text
     discord_text = generate_discord_text(basin_key, current, yearly_totals, insights)

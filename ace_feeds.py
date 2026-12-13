@@ -101,6 +101,7 @@ def build_rss(payloads, generated_at=None):
     now = _utc(generated_at)
     entries = []
     for p in payloads:
+        so_far = '' if p.get('season_over') else ' so far'
         for s in p['storms']:
             pub = _storm_pub_date(s, p['year'], now)
             status = 'Active' if s['is_active'] else 'Inactive'
@@ -111,7 +112,7 @@ def build_rss(payloads, generated_at=None):
             else:
                 lf = '; no landfall'
             desc = (f"{status}. Peak intensity {wind}. {s['ace']:.1f} ACE, "
-                    f"{s['pct_of_season']:.0f}% of the {p['basin_name']} season so far "
+                    f"{s['pct_of_season']:.0f}% of the {p['basin_name']} season{so_far} "
                     f"({p['ace_total']:.1f} ACE total, {p['classification']}){lf}.")
             entries.append((pub, s['ace'], {
                 'title': f"{s['name']} ({p['basin_name']} {p['year']})",

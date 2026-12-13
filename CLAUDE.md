@@ -8,6 +8,7 @@ Modules: `ace_data.py` (fetch, ACE math, domain constants), `ace_html.py` (page 
 
 - ACE = sum(Vmax^2) x 10^-4. Wind speeds always in **knots**, never mph.
 - Count only synoptic times (0000, 0600, 1200, 1800 UTC) when status is `TS`, `HU` or `SS`.
+- The season on display is not always the calendar year (off-season it is last season; in late May the basins can differ). Anything date-based must use `season_is_over(year)` / `season_as_of(year)` from `ace_data.py` with the displayed year, never today's year.
 - Constants and NOAA season thresholds live in `ace_data.py`. Change them there only, and update the tests.
 
 ## Development Commands

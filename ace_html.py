@@ -28,6 +28,7 @@ from ace_data import (
     unnamed_storm_name,
     depression_only_landfalls,
     average_landfall_share,
+    season_is_over,
     _portable_strftime,
     nhc_gis_layer_ids,
     MIN_NAMED_STORM_WIND,
@@ -204,6 +205,11 @@ SHARE_BASIN = {'atlantic': 'Atlantic', 'pacific': 'E/C Pacific'}
 
 
 def _season_share_title(payloads, season_year):
+    if len({bd['year'] for bd in payloads}) > 1:
+        # Late May: the Pacific's new season has begun, the Atlantic still shows last year's.
+        return html_escape('Hurricane season ACE: ' + ', '.join(
+            f"{SHARE_BASIN.get(bd['basin_key'], bd['basin_name'])} {bd['year']} {bd['ace_total']:.1f}"
+            for bd in payloads))
     parts = [f"{SHARE_BASIN.get(bd['basin_key'], bd['basin_name'])} {bd['ace_total']:.1f} ACE" for bd in payloads]
     return html_escape(f"{season_year} season: " + ', '.join(parts))
 
@@ -309,15 +315,22 @@ def _ace_pace_html(pace, basin_key):
     canvas and placeholder stat boxes."""
     if not pace:
         return ''
+    labels = ('ACE to Date', 'Normal for Today', 'vs. Normal')
+    after_note = ''
+    if 'season_total' in pace:  # the season is over
+        labels = ('Season ACE', 'Average Season', 'vs. Average')
+        after = pace['season_total'] - (pace['current_season'][-1] or 0)
+        if after >= 0.05:
+            after_note = f' The chart ends Nov 30; {after:.1f} ACE came after Nov 30.'
     return f'''
       <h3>Season Pace</h3>
       <div class="pace-chart-wrap"><canvas id="pace-canvas-{basin_key}"></canvas></div>
       <div class="pace-stats-mini">
-        <div class="meta-box"><div class="meta-label">ACE to Date</div><div class="meta-value" id="pace-todate-{basin_key}">—</div></div>
-        <div class="meta-box"><div class="meta-label">Normal for Today</div><div class="meta-value" id="pace-normal-{basin_key}">—</div></div>
-        <div class="meta-box"><div class="meta-label">vs. Normal</div><div class="meta-value" id="pace-pct-{basin_key}">—</div></div>
+        <div class="meta-box"><div class="meta-label">{labels[0]}</div><div class="meta-value" id="pace-todate-{basin_key}">—</div></div>
+        <div class="meta-box"><div class="meta-label">{labels[1]}</div><div class="meta-value" id="pace-normal-{basin_key}">—</div></div>
+        <div class="meta-box"><div class="meta-label">{labels[2]}</div><div class="meta-value" id="pace-pct-{basin_key}">—</div></div>
       </div>
-      <p class="pace-caption">Historical range based on {pace['years_used']} seasons since {START_YEAR}.</p>'''
+      <p class="pace-caption">Historical range based on {pace['years_used']} seasons since {START_YEAR}.{after_note}</p>'''
 
 
 
@@ -476,10 +489,11 @@ def _record_share_button(record, basin_key, basin_name, year):
             f'onclick="shareRecord(event)">&#128279;</button>')
 
 
-def _records_in_play_html(records, basin_key=None, basin_name='', year=None):
+def _records_in_play_html(records, basin_key=None, basin_name='', year=None, season_over=False):
     """'Records in Play' panel: season records the current season is setting
-    or close to, versus every season since START_YEAR. Omitted when empty.
-    Share buttons appear when the basin is given."""
+    or close to, versus every season since START_YEAR ('Season Records' once
+    the season is over). Omitted when empty. Share buttons appear when the
+    basin is given."""
     if not records:
         return ''
     badges = {'set': ('rip-set', 'Record'), 'in_play': ('rip-watch', 'In play')}
@@ -489,7 +503,7 @@ def _records_in_play_html(records, basin_key=None, basin_name='', year=None):
         f'{_record_share_button(r, basin_key, basin_name, year) if basin_key else ""}</li>'
         for r in records)
     return f'''
-      <h3>Records in Play</h3>
+      <h3>{'Season Records' if season_over else 'Records in Play'}</h3>
       <ul class="rip-list">{items}</ul>
       <p class="rip-caption">Compared with every season since {START_YEAR}. Based on history only, not a forecast.</p>'''
 
@@ -785,7 +799,7 @@ def render_dashboard_html(payloads, share_image=None, share_alt=None):
 
       <h3>Season Insights</h3>
       <ul class="insights">{insight_items_html(bd['insights'])}</ul>
-      {_records_in_play_html(bd['records_in_play'], basin_key, bd['basin_name'], current_year)}
+      {_records_in_play_html(bd['records_in_play'], basin_key, bd['basin_name'], current_year, bd.get('season_over', False))}
       {_season_projection_html(bd['projection'])}'''
 
         gauge_pct = min(pct_normal, 200)
@@ -1169,16 +1183,16 @@ function _renderPaceChart(basinKey){{
   var el=document.getElementById('pace-canvas-'+basinKey);
   if(!d||!el)return;
   if(typeof Chart==='undefined'){{el.style.display='none';_libMissing(el.parentNode,'Chart unavailable right now. The numbers below are unaffected.');return;}}
-  var colors=_paceColors();
+  var colors=_paceColors(),over=d.season_total!==undefined;
   var datasets=[
     {{label:'p75',data:d.climatology_p75,borderWidth:0,pointRadius:0,fill:false}},
     {{label:'p25',data:d.climatology_p25,borderWidth:0,pointRadius:0,fill:'-1',backgroundColor:_hexToRgba(colors.accent2,0.15)}},
     {{label:'Historical average',data:d.climatology_mean,borderColor:colors.muted,borderWidth:2,borderDash:[5,5],pointRadius:0}}
   ];
   if(d.last_season){{
-    datasets.push({{label:'Last season',data:d.last_season,borderColor:colors.last,borderWidth:2.5,pointRadius:0}});
+    datasets.push({{line:'last',label:over?d.last_year+' season':'Last season',data:d.last_season,borderColor:colors.last,borderWidth:2.5,pointRadius:0}});
   }}
-  datasets.push({{label:'This season',data:d.current_season,borderColor:colors.accent,borderWidth:3,pointRadius:0,spanGaps:false}});
+  datasets.push({{line:'current',label:over?d.current_year+' season':'This season',data:d.current_season,borderColor:colors.accent,borderWidth:3,pointRadius:0,spanGaps:false}});
   _paceCharts[basinKey]=new Chart(el,{{
     type:'line',
     data:{{labels:d.day_labels,datasets:datasets}},
@@ -1198,8 +1212,9 @@ function _renderPaceChart(basinKey){{
   _updatePaceStats(basinKey,d);
 }}
 function _updatePaceStats(basinKey,d){{
-  var todate=d.current_season[d.today_index]||0;
-  var normal=d.climatology_mean[d.today_index]||0;
+  var over=d.season_total!==undefined;
+  var todate=(over?d.season_total:d.current_season[d.today_index])||0;
+  var normal=(over?d.average_total:d.climatology_mean[d.today_index])||0;
   // normal===0 this early in the season doesn't mean "on pace" if there's
   // already ACE this season — it means the ratio isn't meaningful yet.
   var pctText;
@@ -1220,8 +1235,8 @@ function _restylePaceCharts(){{
     chart.data.datasets.forEach(function(ds){{
       if(ds.label==='p25')ds.backgroundColor=_hexToRgba(colors.accent2,0.15);
       else if(ds.label==='Historical average')ds.borderColor=colors.muted;
-      else if(ds.label==='Last season')ds.borderColor=colors.last;
-      else if(ds.label==='This season')ds.borderColor=colors.accent;
+      else if(ds.line==='last')ds.borderColor=colors.last;
+      else if(ds.line==='current')ds.borderColor=colors.accent;
     }});
     chart.options.plugins.legend.labels.color=colors.muted;
     chart.options.scales.x.ticks.color=colors.muted;
@@ -1363,6 +1378,7 @@ def generate_history_html(basin_data, page_slugs=None):
                 'majors': majors,
                 'leader': leader,
                 'active': True,
+                'in_progress': not season_is_over(current_year),
                 'storms_list': current_storms_list,
             }
 
@@ -1403,7 +1419,7 @@ def generate_history_html(basin_data, page_slugs=None):
                 row_cls += ' row-current'
             if is_top5:
                 row_cls += ' row-top5'
-            active_label = ' <span class="active-dot" title="Season in progress">&#9679;</span>' if is_active else ''
+            active_label = ' <span class="active-dot" title="Season in progress">&#9679;</span>' if d.get('in_progress') else ''
             named_v = d['named'] if d['named'] != '—' else 0
             hurr_v = d['hurricanes'] if d['hurricanes'] != '—' else 0
             major_v = d['majors'] if d['majors'] != '—' else 0
@@ -1453,10 +1469,12 @@ def generate_history_html(basin_data, page_slugs=None):
         lf_avg = average_landfall_share(yearly_stats, current_year)
         lf_avg_note = (f'<p class="season-note">&#127965;&#65039; On average since {START_YEAR}, <b>{lf_avg}%</b> of a season\'s ACE '
                        f'came from storms that made landfall at tropical-storm strength or stronger. Open a season to see its split.</p>') if lf_avg is not None else ''
+        active_key = ('● = currently active &nbsp;·&nbsp; '
+                      if years_data.get(current_year, {}).get('in_progress') else '')
         basin_sections.append(f'''
     <div class="basin-card{' active' if not basin_sections else ''}" id="{bd['basin_key']}">
       <h2>{html_escape(basin['name'])} — All Seasons ({START_YEAR}–{current_year})</h2>
-      <p class="season-note">{total_seasons} seasons &nbsp;·&nbsp; ● = currently active &nbsp;·&nbsp; <span style="border-left:3px solid #f9a825;padding-left:4px;">gold border</span> = top 5 all-time ACE &nbsp;·&nbsp; click headers to sort &nbsp;<span class="decade-count" aria-live="polite"></span></p>
+      <p class="season-note">{total_seasons} seasons &nbsp;·&nbsp; {active_key}<span style="border-left:3px solid #f9a825;padding-left:4px;">gold border</span> = top 5 all-time ACE &nbsp;·&nbsp; click headers to sort &nbsp;<span class="decade-count" aria-live="polite"></span></p>
       {lf_avg_note}
       <div class="table-wrap">
         <table class="hist-table">
@@ -2052,7 +2070,9 @@ def _ace_fun_facts(basin_data):
         basin = BASINS[bd['basin_key']]
         name = basin['name']
         current_year = bd['current']['year']
-        completed = {y: a for y, a in (bd.get('yearly_totals') or {}).items() if y < current_year}
+        season_over = season_is_over(current_year)
+        completed = {y: a for y, a in (bd.get('yearly_totals') or {}).items()
+                     if y < current_year or (season_over and y == current_year)}
         if completed:
             top_year = max(completed, key=completed.get)
             low_year = min(completed, key=completed.get)
@@ -2067,8 +2087,9 @@ def _ace_fun_facts(basin_data):
                 f"<b>{html_escape(top_storm['name'])} ({top_storm['year']})</b> with <b>{top_storm['ace']:.1f} ACE</b>, "
                 f"{top_storm['ace'] / basin['normal_ace'] * 100:.0f}% of a whole normal season on its own.")
         cur = bd['current'].get('total', 0.0)
+        verb, so_far = ('finished', ' ') if season_over else ('is', ' so far ')
         facts.append(
-            f"The {current_year} {html_escape(name)} season is at <b>{cur:.1f} ACE</b> so far "
+            f"The {current_year} {html_escape(name)} season {verb} at <b>{cur:.1f} ACE</b>{so_far}"
             f"(preliminary; {get_noaa_classification(cur, bd['basin_key'])}). "
             f"<a href=\"/#{bd['basin_key']}\">See the live dashboard</a>.")
     return facts
