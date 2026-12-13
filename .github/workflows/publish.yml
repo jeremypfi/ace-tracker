@@ -8,6 +8,10 @@ on:
   # Minute 17, not 0: GitHub drops and delays many top-of-hour scheduled
   # runs under load (in Oct 2026 the old :00 cron ran 3-5 times a day
   # instead of 8, with gaps up to 9 hours).
+  # Off-season stays at every 3 hours although twice a day would do: in
+  # Dec 2026 GitHub ran about 2 of the 8 daily slots. Replaying Dec 1-12 with
+  # a 6-hour cron gave gaps of up to 30.7 hours, past the 30-hour alert in
+  # freshness_check.py; every 3 hours gave 26.2.
   schedule:
     - cron: '17 * * 5-11 *'
     - cron: '17 */3 * 1-4,12 *'

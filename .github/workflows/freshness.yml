@@ -4,6 +4,8 @@ name: Site Freshness Check
 # stale publish, stuck storm data during an active storm, or two failed
 # publishes in a row. Closes the issue again once a check passes. See #157.
 # Also starts a publish when GitHub has skipped the scheduled ones (#199).
+# In season (May 15-Nov 30) that is after 2 h, with an alert after 5 h;
+# off-season after 12 h and 30 h. The limits live in freshness_check.py.
 # Hourly so each check is a second chance for a dropped publish cron.
 on:
   schedule:

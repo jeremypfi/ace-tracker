@@ -3522,11 +3522,31 @@ class TestFreshnessCheck(unittest.TestCase):
         found = problems(self._season(generated='2026-10-11T16:00:00Z'), self.NOW, [], [])
         self.assertTrue(found and 'last published 6.0 h ago' in found[0])
 
-    def test_off_season_allows_longer_gaps(self):
+    def _at_age(self, now, hours):
+        return self._season(generated=(now - timedelta(hours=hours)).strftime('%Y-%m-%dT%H:%M:%SZ'))
+
+    def test_both_sides_of_every_limit(self):
+        from freshness_check import needs_publish, problems
+        october, january = self.NOW, datetime(2027, 1, 10, 22, 0, tzinfo=timezone.utc)
+        for when, now, republish, alert in (('in season', october, 2, 5), ('off-season', january, 12, 30)):
+            for hours, publishes, alerts in ((republish - 0.1, False, False), (republish + 0.1, True, False),
+                                             (alert - 0.1, True, False), (alert + 0.1, True, True)):
+                with self.subTest(when=when, hours=hours):
+                    season = self._at_age(now, hours)
+                    self.assertEqual(needs_publish(season, now), publishes)
+                    self.assertEqual(bool(problems(season, now, [], [])), alerts)
+
+    def test_decembers_longest_gap_is_not_an_alert(self):
+        # 19.2 h between publishes on 2026-12-02/03, with every run succeeding (#226).
         from freshness_check import problems
-        jan = datetime(2027, 1, 10, 22, 0, tzinfo=timezone.utc)
-        season = self._season(generated='2027-01-10T16:00:00Z')
-        self.assertEqual(problems(season, jan, [], []), [])
+        december = datetime(2026, 12, 3, 17, 17, tzinfo=timezone.utc)
+        self.assertEqual(problems(self._at_age(december, 19.2), december, [], ['success', 'success']), [])
+
+    def test_season_limits_switch_on_the_season_dates(self):
+        from freshness_check import in_season
+        for day, expected in (((2026, 11, 30), True), ((2026, 12, 1), False),
+                              ((2027, 5, 14), False), ((2027, 5, 15), True)):
+            self.assertEqual(in_season(datetime(*day, 12, tzinfo=timezone.utc)), expected, day)
 
     def test_stuck_data_only_matters_with_an_active_storm(self):
         from freshness_check import problems
@@ -3564,9 +3584,6 @@ class TestFreshnessCheck(unittest.TestCase):
         self.assertEqual(problems(late, self.NOW, [], []), [])
         self.assertFalse(needs_publish(self._season(), self.NOW))
         self.assertFalse(needs_publish(None, self.NOW))
-        jan = datetime(2027, 1, 10, 22, 0, tzinfo=timezone.utc)
-        self.assertFalse(needs_publish(self._season(generated='2027-01-10T18:00:00Z'), jan))
-        self.assertTrue(needs_publish(self._season(generated='2027-01-10T15:00:00Z'), jan))
 
     def test_main_writes_publish_output(self):
         import freshness_check
