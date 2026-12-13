@@ -28,6 +28,8 @@ from ace_data import (
     unnamed_storm_name,
     depression_only_landfalls,
     average_landfall_share,
+    season_is_final,
+    season_years_label,
     season_is_over,
     _portable_strftime,
     nhc_gis_layer_ids,
@@ -321,7 +323,7 @@ def _ace_pace_html(pace, basin_key):
         labels = ('Season ACE', 'Average Season', 'vs. Average')
         after = pace['season_total'] - (pace['current_season'][-1] or 0)
         if after >= 0.05:
-            after_note = f' The chart ends Nov 30; {after:.1f} ACE came after Nov 30.'
+            after_note = f' The chart ends Nov 30; about {after:.1f} ACE came later.'
     return f'''
       <h3>Season Pace</h3>
       <div class="pace-chart-wrap"><canvas id="pace-canvas-{basin_key}"></canvas></div>
@@ -862,7 +864,7 @@ def render_dashboard_html(payloads, share_image=None, share_alt=None):
     active = _active_storms(payloads)
     _active_json = json.dumps(active).replace('</', '<\\/')
 
-    season_year = max((bd['year'] for bd in payloads), default=datetime.now(timezone.utc).year)
+    season_year = season_years_label(payloads) or datetime.now(timezone.utc).year
     page_title = f'{season_year} Hurricane Season ACE Tracker: Atlantic &amp; East Pacific | aceofcanes.com'
     share_title = _season_share_title(payloads, season_year)
     html = f'''<!DOCTYPE html>
@@ -2070,9 +2072,9 @@ def _ace_fun_facts(basin_data):
         basin = BASINS[bd['basin_key']]
         name = basin['name']
         current_year = bd['current']['year']
-        season_over = season_is_over(current_year)
+        final = season_is_final(bd['current'])
         completed = {y: a for y, a in (bd.get('yearly_totals') or {}).items()
-                     if y < current_year or (season_over and y == current_year)}
+                     if y < current_year or (final and y == current_year)}
         if completed:
             top_year = max(completed, key=completed.get)
             low_year = min(completed, key=completed.get)
@@ -2087,7 +2089,7 @@ def _ace_fun_facts(basin_data):
                 f"<b>{html_escape(top_storm['name'])} ({top_storm['year']})</b> with <b>{top_storm['ace']:.1f} ACE</b>, "
                 f"{top_storm['ace'] / basin['normal_ace'] * 100:.0f}% of a whole normal season on its own.")
         cur = bd['current'].get('total', 0.0)
-        verb, so_far = ('finished', ' ') if season_over else ('is', ' so far ')
+        verb, so_far = ('finished', ' ') if final else ('is', ' so far ')
         facts.append(
             f"The {current_year} {html_escape(name)} season {verb} at <b>{cur:.1f} ACE</b>{so_far}"
             f"(preliminary; {get_noaa_classification(cur, bd['basin_key'])}). "

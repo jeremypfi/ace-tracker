@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from email.utils import format_datetime
 from xml.sax.saxutils import escape
 
-from ace_data import SITE_URL
+from ace_data import SITE_URL, season_years_label
 from ace_storm_pages import storm_page_url
 
 API_V1_PATH = 'api/v1/season.json'
@@ -132,7 +132,7 @@ def build_rss(payloads, generated_at=None):
         f"      <description>{escape(e['desc'])}</description>\n"
         '    </item>\n'
         for _, _, e in entries[:FEED_ITEM_LIMIT])
-    year = max((p['year'] for p in payloads), default=now.year)
+    year = season_years_label(payloads) or now.year
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">\n'

@@ -20,6 +20,7 @@ from unittest import mock
 
 import ace_data
 import ace_cards
+import ace_html
 from ace_storm_pages import render_storm_page_html
 import ace_feeds
 from ace_data import (
@@ -2881,7 +2882,8 @@ class TestCompletedSeasonPages(unittest.TestCase):
             return ace_data.get_completed_season(dataset, year)
 
     def test_uses_live_extraction_and_nothing_is_active(self):
-        season = self._completed(FakeDataset([self.bertha, self.recent]), 2026)
+        with mock.patch.object(ace_data, '_utc_now', return_value=datetime(2027, 6, 15)):
+            season = self._completed(FakeDataset([self.bertha, self.recent]), 2026)
         self.assertEqual(season['year'], 2026)
         self.assertEqual(set(season['storms']), {'Bertha', 'Recent'})
         bertha = season['storm_details']['Bertha']
@@ -3134,8 +3136,8 @@ class TestFinishedSeason(unittest.TestCase):
         self.assertIn('Final Rank: #1 of 36', late['atlantic'])
         self.assertAlmostEqual(late['pace']['atlantic']['season_total'],
                                late['api']['atlantic']['ace_total'], delta=0.02)
-        self.assertIn('after Nov 30', late['atlantic'])
-        self.assertNotIn('after Nov 30', base['atlantic'])
+        self.assertIn('ACE came later', late['atlantic'])
+        self.assertNotIn('ACE came later', base['atlantic'])
 
     def test_other_pages_drop_live_wording(self):
         for key in ('dec', 'jan'):
@@ -3159,6 +3161,14 @@ class TestFinishedSeason(unittest.TestCase):
         self.assertIn('content="Hurricane season ACE: Atlantic 2026 13.1, E/C Pacific 2027 0.0"',
                       self.sites['may']['ACE_Dashboard.html'])
 
+    def test_titles_cover_both_seasons_when_basins_differ(self):
+        for key, label in (('jan', '2026'), ('may', '2026–2027'), ('jun', '2027')):
+            with self.subTest(key):
+                dash = self.sites[key]['ACE_Dashboard.html']
+                self.assertIn(f'<title>{label} Hurricane Season ACE Tracker', dash)
+                self.assertIn(f'content="Track the {label} Atlantic and Eastern Pacific', dash)
+                self.assertIn(f'<title>Ace of Canes: {label} Hurricane Season ACE</title>', self.sites[key]['feed.xml'])
+
 
 class TestSeasonAsOf(unittest.TestCase):
     """season_is_over() / season_as_of(): the one place that decides it."""
@@ -3173,6 +3183,56 @@ class TestSeasonAsOf(unittest.TestCase):
         now = datetime(2026, 10, 11, 15)
         self.assertEqual(ace_data.season_as_of(2026, now), now)
         self.assertEqual(ace_data.season_as_of(2026, datetime(2027, 1, 2)).date(), datetime(2026, 11, 30).date())
+
+
+class TestFinishedSeasonPace(unittest.TestCase):
+    """The finished season's chart and its stat boxes agree with the headline."""
+
+    @staticmethod
+    def _storm(year, start, end, ace):
+        return {'id': f'AL01{year}', 'name': 'Erin', 'year': year, 'ace': ace, 'start_date': start, 'end_date': end}
+
+    def _pace(self, storms, total):
+        history = [self._storm(y, datetime(y, 8, 1), datetime(y, 8, 9), 50.0) for y in range(1991, 2026)]
+        with mock.patch.object(ace_data, '_utc_now', return_value=datetime(2027, 1, 2)):
+            return calculate_ace_pace(history + storms, 'atlantic', ace_data.season_as_of(2026), season_total=total)
+
+    def test_storm_ending_on_nov_30_is_complete_on_the_chart(self):
+        storm = self._storm(2026, datetime(2026, 11, 26, 12), datetime(2026, 11, 30, 18), 8.0)
+        pace = self._pace([storm], 8.0)
+        self.assertEqual(pace['current_season'][-1], 8.0)
+        self.assertNotIn('came later', ace_html._ace_pace_html(pace, 'atlantic'))
+
+    def test_december_ace_is_noted(self):
+        storm = self._storm(2026, datetime(2026, 12, 5), datetime(2026, 12, 8), 3.0)
+        self.assertIn('about 3.0 ACE came later', ace_html._ace_pace_html(self._pace([storm], 3.0), 'atlantic'))
+
+    def test_season_box_uses_the_headline_total(self):
+        # NHC's reanalysis can add an unnamed storm the dashboard does not list.
+        storm = self._storm(2026, datetime(2026, 9, 1), datetime(2026, 9, 5), 14.4)
+        pace = self._pace([storm], 13.09)
+        self.assertEqual(pace['season_total'], 13.09)
+
+
+class TestStillActiveInDecember(unittest.TestCase):
+    """A storm still adding ACE after Nov 30: nothing is called final yet."""
+
+    def _texts(self, active):
+        bd = TestHTMLGeneration()._make_basin_data()[0]
+        bd['current']['storm_details']['Arthur']['is_active'] = active
+        bd['yearly_stats'] = calculate_yearly_stats(bd['historical_storms'])
+        with mock.patch.object(ace_data, '_utc_now', return_value=datetime(2026, 12, 12)):
+            insights = generate_insights('atlantic', bd['current'], bd['yearly_totals'],
+                                         bd['historical_storms'], bd['yearly_stats'])
+            return ' '.join(insights), generate_about_html([bd])
+
+    def test_final_only_once_no_storm_is_active(self):
+        insights, about = self._texts(active=True)
+        self.assertIn('Historical Rank: #', insights)
+        self.assertIn('ACE</b> so far (preliminary;', about)
+        insights, about = self._texts(active=False)
+        self.assertIn('Final Rank: #', insights)
+        self.assertIn('season finished at <b>', about)
 
 
 class TestFinishedSeasonRecords(unittest.TestCase):

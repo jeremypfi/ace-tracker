@@ -577,6 +577,13 @@ def season_is_over(year, now=None):
     return (now or _utc_now()).date() > datetime(year, 11, 30).date()
 
 
+def season_is_final(current):
+    """Whether a get_current_season() result can be called final: the season
+    is over and none of its storms is still adding ACE."""
+    return season_is_over(current['year']) and not any(
+        d.get('is_active') for d in current.get('storm_details', {}).values())
+
+
 def season_as_of(year, now=None):
     """The date to describe season `year` as of: now, or the end of Nov 30
     once that season is over."""
@@ -1901,7 +1908,7 @@ def _percentile(sorted_values, pct):
     return sorted_values[f] * (c - k) + sorted_values[c] * (k - f)
 
 
-def calculate_ace_pace(historical_storms, basin_key, as_of_date=None):
+def calculate_ace_pace(historical_storms, basin_key, as_of_date=None, season_total=None):
     """Build day-by-day cumulative ACE curves for the dashboard pace chart:
     historical climatology (mean/p25/p75, excluding the current season),
     this season's own cumulative curve (prorated up to `as_of_date`, using
@@ -1909,8 +1916,9 @@ def calculate_ace_pace(historical_storms, basin_key, as_of_date=None):
     season's complete curve. After the season, pass season_as_of(year) so the
     curve is that season's, complete.
 
-    'season_total' and 'average_total' (whole seasons, including any ACE
-    before or after the charted dates) are only present once it is over.
+    'season_total' (the dashboard's own total, passed in) and 'average_total'
+    cover whole seasons, including ACE after the last charted date. They are
+    only present once the season is over.
 
     Returns None if there is no historical data to build a climatology from.
     """
@@ -1963,10 +1971,13 @@ def calculate_ace_pace(historical_storms, basin_key, as_of_date=None):
     day_labels = [_portable_strftime(season_start + timedelta(days=d), '%b %-d') for d in range(total_days + 1)]
 
     finished = {}
-    if season_is_over(current_year):
+    if season_is_over(current_year) and today_index == total_days:
         totals = calculate_yearly_totals(historical_storms)
+        # Each point is ACE as of 00 UTC; let the last one take in all of Nov 30.
+        current_season[-1] = round(sum(_storm_ace_at_cutoff(s, datetime(current_year, 11, 30, 23, 59))
+                                       for s in storms_by_year.get(current_year, [])), 2)
         finished = {
-            'season_total': totals.get(current_year, 0.0),
+            'season_total': round(totals.get(current_year, 0.0) if season_total is None else season_total, 2),
             'average_total': round(sum(totals[y] for y in climatology_years) / len(climatology_years), 2),
         }
 
@@ -2047,9 +2058,7 @@ def generate_insights(basin_key, current, yearly_totals, historical_storms, year
             f"| Full-season rank: #{full_rank} of {total_seasons} (season in progress)"
         )
     else:
-        # A storm can still be adding ACE in December.
-        still_active = any(d.get('is_active') for d in current.get('storm_details', {}).values())
-        label = 'Final Rank' if season_over and not still_active else 'Historical Rank'
+        label = 'Final Rank' if season_is_final(current) else 'Historical Rank'
         insights.append(f"🏆 {label}: #{full_rank} of {total_seasons} seasons since {START_YEAR}")
 
     # 5. Comparison to normal
@@ -2876,6 +2885,14 @@ def build_season_payload(basin_data):
         'developing_systems': fetch_nhc_developing_systems(basin_key),
         'yearly_totals': yearly_totals,
     }
+
+
+def season_years_label(payloads):
+    """'2026', or '2026–2027' while the basins show different seasons (late
+    May: the Pacific's has begun, the Atlantic still shows last year's).
+    '' without payloads."""
+    years = sorted({p['year'] for p in payloads})
+    return '–'.join(str(y) for y in (years if len(years) < 2 else (years[0], years[-1])))
 
 
 def ensure_unique_page_slugs(payloads):

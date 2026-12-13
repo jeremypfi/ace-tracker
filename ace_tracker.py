@@ -122,7 +122,7 @@ def process_basin(basin_key):
 
     # Get current season
     current = get_current_season(basin_key, dataset=shared_dataset)
-    ace_pace = (calculate_ace_pace(historical_storms, basin_key, season_as_of(current['year']))
+    ace_pace = (calculate_ace_pace(historical_storms, basin_key, season_as_of(current['year']), current['total'])
                 if historical_storms else None)
 
     # Finished seasons the dashboard no longer shows still need their storm
