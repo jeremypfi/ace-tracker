@@ -9,6 +9,6 @@
 # Specific file protections
 ace_tracker.py @jeremypfi
 test_*.py @jeremypfi
-requirements.txt @jeremypfi
+requirements* @jeremypfi
 .github/ @jeremypfi
 *.md @jeremypfi

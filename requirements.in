@@ -1,0 +1,7 @@
+# Direct dependencies. requirements.txt is the lockfile generated from this
+# file; its first lines show the command. Edit here, then regenerate both locks.
+tropycal>=1.5.2
+shapely>=2.2.0
+cartopy>=0.26.0
+pillow>=13.0.0
+setuptools>=84.2.1,<85

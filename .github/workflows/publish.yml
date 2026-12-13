@@ -24,18 +24,17 @@ concurrency:
   group: publish
   cancel-in-progress: true
 
-# Scoped permissions: deploy to GitHub Pages via official actions
+# Read-only by default; only the deploy job can write to GitHub Pages.
 permissions:
-  pages: write      # needed for GitHub Pages deployment
-  id-token: write   # needed for OIDC token (GitHub Pages)
+  contents: read
 
 jobs:
-  publish:
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - name: Check if within hurricane season
       id: season_check
@@ -56,17 +55,16 @@ jobs:
         fi
 
     - name: Set up Python
-      uses: actions/setup-python@v7
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: '3.11'
 
     - name: Install dependencies
       run: |
-        python -m pip install --upgrade pip
-        pip install -r requirements.txt
+        python -m pip install --require-hashes --only-binary :all: -r requirements.txt
 
     - name: Restore landfall cache
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: landfall_cache.json
         key: landfall-v1-${{ github.run_id }}
@@ -78,7 +76,7 @@ jobs:
     # cards do, so unchanged runs add no cache entries.
     - name: Restore storm card cache
       id: cards
-      uses: actions/cache/restore@v6
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: card_cache
         key: storm-cards-v1-
@@ -91,7 +89,7 @@ jobs:
     # static; bump the key suffix to force a fresh download.
     - name: Restore Natural Earth boundaries
       id: naturalearth
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.local/share/cartopy
         key: naturalearth-10m-cultural-v1
@@ -118,7 +116,7 @@ jobs:
       if: >-
         hashFiles('card_cache/*.png') != '' &&
         steps.cards.outputs.cache-matched-key != format('storm-cards-v1-{0}', hashFiles('card_cache/*.png'))
-      uses: actions/cache/save@v6
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: card_cache
         key: storm-cards-v1-${{ hashFiles('card_cache/*.png') }}
@@ -143,16 +141,29 @@ jobs:
       run: python smoke_test.py data --min-storm-pages 1000
 
     - name: Upload Pages artifact
-      uses: actions/upload-pages-artifact@v5
+      uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
       with:
         path: ./data
 
+  # Runs only if every build step passed, and deploys the artifact it uploaded.
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      pages: write      # needed for GitHub Pages deployment
+      id-token: write   # needed for OIDC token (GitHub Pages)
+    environment:
+      name: github-pages
+      url: https://aceofcanes.com/
+
+    steps:
     # actions/deploy-pages occasionally hits transient 5xx errors from the
     # Pages backend (e.g. "503 ... is githubstatus.com reporting a Pages
     # outage?"). Retry a couple of times with a short backoff before giving up.
     - name: Deploy to GitHub Pages
       id: deploy_attempt_1
-      uses: actions/deploy-pages@v5
+      uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
       continue-on-error: true
 
     - name: Wait before retry
@@ -162,7 +173,7 @@ jobs:
     - name: Deploy to GitHub Pages (retry 1)
       id: deploy_attempt_2
       if: steps.deploy_attempt_1.outcome == 'failure'
-      uses: actions/deploy-pages@v5
+      uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
       continue-on-error: true
 
     - name: Wait before final retry
@@ -171,4 +182,4 @@ jobs:
 
     - name: Deploy to GitHub Pages (retry 2)
       if: steps.deploy_attempt_2.outcome == 'failure'
-      uses: actions/deploy-pages@v5
+      uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
