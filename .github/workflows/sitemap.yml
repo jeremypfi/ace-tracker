@@ -1,0 +1,35 @@
+name: Sitemap Check
+
+# Once a day, check that every page in the live sitemap returns 200 and names
+# itself as canonical. Separate from publishing: it never blocks or starts a
+# deploy, and a failed run only sends GitHub's failure email. See sitemap_check.py.
+on:
+  schedule:
+    - cron: '37 9 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: sitemap
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    # About 1,150 pages at one a second is 20 minutes (Dec 2026).
+    timeout-minutes: 45
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: '3.11'
+
+    # The floor matches publish.yml's storm-page floor, so a sitemap that lost
+    # the storm pages cannot pass.
+    - name: Check every sitemap URL
+      run: python sitemap_check.py --min-urls 1000

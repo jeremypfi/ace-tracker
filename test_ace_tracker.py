@@ -10,12 +10,15 @@ Usage:
     python3 test_ace_tracker.py
 """
 
+import http.server
 import io
 import json
 import os
 import re
 import shutil
+import threading
 import unittest
+from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
@@ -24,6 +27,7 @@ import ace_cards
 import ace_html
 from ace_storm_pages import render_storm_page_html
 import ace_feeds
+import sitemap_check
 from ace_data import (
     get_category,
     is_major,
@@ -4097,12 +4101,128 @@ class TestWorkflowRules(unittest.TestCase):
         self.assertEqual({name: self._permissions(lines) for name, lines in self._workflows().items()}, {
             'freshness.yml': {None: ['actions: write', 'contents: read', 'issues: write']},
             'publish.yml': {None: ['contents: read'], 'deploy': ['id-token: write', 'pages: write']},
+            'sitemap.yml': {None: ['contents: read']},
             'tests.yml': {None: ['contents: read']},
         })
 
     def test_deploy_waits_for_the_build(self):
         publish = self._workflows()['publish.yml']
         self.assertEqual(publish[publish.index('  deploy:') + 1], '    needs: build')
+
+
+class TestSitemapCheck(unittest.TestCase):
+    """The daily live-sitemap check, against a local server."""
+
+    def setUp(self):
+        self.pages = {}   # path: list of (status, body, headers); the last one repeats
+        self.hits = []
+        test = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                test.hits.append(self.path)
+                queue = test.pages.get(self.path, [(404, '', {})])
+                status, body, headers = queue.pop(0) if len(queue) > 1 else queue[0]
+                self.send_response(status)
+                for key, value in headers.items():
+                    self.send_header(key, value)
+                self.end_headers()
+                self.wfile.write(body.encode('utf-8'))
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.site = f'http://127.0.0.1:{server.server_port}/'
+        self.slept = []
+
+    def page(self, path, canonical=None):
+        url = self.site + (path if canonical is None else canonical)
+        return (200, f'<head><link rel="canonical" href="{url}"></head>', {})
+
+    def serve(self, *paths, extra=()):
+        locs = ''.join(f'<url><loc>{u}</loc></url>' for u in [self.site + p for p in paths] + list(extra))
+        self.pages['/sitemap.xml'] = [(200, '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+                                            f'{locs}</urlset>', {})]
+        for path in paths:
+            self.pages.setdefault('/' + path, [self.page(path)])
+
+    def run_check(self, **kwargs):
+        # A clock that only moves when the check sleeps.
+        def sleep(seconds):
+            self.slept.append(seconds)
+
+        fetcher = sitemap_check.Fetcher(sleep=sleep, clock=lambda: sum(self.slept))
+        with redirect_stdout(io.StringIO()):
+            return sitemap_check.run(self.site, fetcher=fetcher, **kwargs)
+
+    def test_good_site_passes_with_one_request_per_page_per_second(self):
+        self.serve('', 'a.html', 'storm/b.html')
+        self.assertEqual(self.run_check(), [])
+        self.assertEqual(self.hits, ['/sitemap.xml', '/', '/a.html', '/storm/b.html'])
+        self.assertEqual(self.slept, [1.0, 1.0, 1.0])
+
+    def test_each_kind_of_bad_page_is_reported_after_three_tries(self):
+        self.pages['/gone.html'] = [(404, '', {})]
+        self.pages['/moved.html'] = [(301, '', {'Location': '/a.html'})]
+        self.pages['/other.html'] = [self.page('other.html', canonical='a.html')]
+        self.pages['/bare.html'] = [(200, '<head></head>', {})]
+        self.pages['/partial.html'] = [(203, self.page('partial.html')[1], {})]
+        self.serve('a.html', 'gone.html', 'moved.html', 'other.html', 'bare.html', 'partial.html')
+        self.assertEqual(self.run_check(), [
+            f'{self.site}gone.html: HTTP 404',
+            f'{self.site}moved.html: HTTP 301',
+            f'{self.site}other.html: canonical is {self.site}a.html',
+            f'{self.site}bare.html: canonical is missing',
+            f'{self.site}partial.html: HTTP 203',
+        ])
+        self.assertEqual(self.hits.count('/gone.html'), 3)
+        self.assertIn(10, self.slept)
+        self.assertIn(60, self.slept)
+
+    def test_a_page_that_recovers_passes(self):
+        self.pages['/a.html'] = [(503, '', {}), (500, '', {}), self.page('a.html')]
+        self.serve('a.html')
+        self.assertEqual(self.run_check(), [])
+        self.assertEqual(self.hits.count('/a.html'), 3)
+
+    def test_bad_sitemap_fails(self):
+        for label, response, expected in (
+                ('missing', (404, '', {}), 'HTTP 404'),
+                ('not XML', (200, '<urlset>', {}), 'not well-formed'),
+                ('too short', (200, '<urlset xmlns="x"></urlset>', {}), 'lists 0 URLs')):
+            with self.subTest(label):
+                self.pages['/sitemap.xml'] = [response]
+                problems = self.run_check()
+                self.assertEqual(len(problems), 1)
+                self.assertIn(expected, problems[0])
+        self.serve('a.html')
+        self.assertIn('lists 1 URLs, expected at least 1000', self.run_check(min_urls=1000)[0])
+
+    def test_other_hosts_are_never_requested(self):
+        self.serve('a.html', extra=['https://example.com/x.html'])
+        self.assertEqual(self.run_check(), ['https://example.com/x.html: not on this site, so not requested'])
+
+    def test_stops_early_when_everything_fails(self):
+        paths = [f'{i}.html' for i in range(40)]
+        self.serve(*paths)
+        for path in paths:
+            self.pages['/' + path] = [(500, '', {})]
+        problems = self.run_check()
+        self.assertEqual(problems[-1], 'stopped early: 30 URLs not checked')
+        self.assertEqual(len(problems), 11)
+
+    def test_stops_early_after_many_scattered_failures(self):
+        paths = [f'{i}.html' for i in range(60)]
+        for path in paths[::2]:
+            self.pages['/' + path] = [(500, '', {})]
+        self.serve(*paths)
+        problems = self.run_check()
+        self.assertEqual(len(problems), 26)
+        self.assertEqual(problems[-1], 'stopped early: 11 URLs not checked')
 
 
 def run_tests():
