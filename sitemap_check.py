@@ -22,6 +22,9 @@ TIMEOUT_S = 30
 # Past these the site or the generator is broken: stop instead of crawling on.
 MAX_IN_A_ROW = 10
 MAX_FAILURES = 25
+# Retries and timeouts can stretch a run well past the usual 20 minutes. Stop
+# here so it fails with a list instead of hitting the workflow's 45-minute limit.
+DEADLINE_S = 35 * 60
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -86,6 +89,7 @@ def canonical_problem(url, html):
 def run(site=SITE, min_urls=1, fetcher=None):
     """Problems found, as 'url: what' lines; empty when every page is fine."""
     fetcher = fetcher or Fetcher()
+    started = fetcher.clock()
     urls = []
 
     def read_sitemap(body):
@@ -104,6 +108,9 @@ def run(site=SITE, min_urls=1, fetcher=None):
 
     problems, in_a_row = [], 0
     for checked, url in enumerate(urls, 1):
+        if fetcher.clock() - started >= DEADLINE_S:
+            problems.append(f'out of time: {len(urls) - checked + 1} URLs not checked')
+            break
         if not url.startswith(site):
             problem = 'not on this site, so not requested'
         else:

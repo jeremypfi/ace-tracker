@@ -4215,6 +4215,16 @@ class TestSitemapCheck(unittest.TestCase):
         self.assertEqual(problems[-1], 'stopped early: 30 URLs not checked')
         self.assertEqual(len(problems), 11)
 
+    def test_a_slow_run_fails_before_the_workflow_kills_it(self):
+        self.serve('a.html', 'b.html', 'c.html')
+        with mock.patch.object(sitemap_check, 'DEADLINE_S', 2):
+            self.assertEqual(self.run_check(), ['out of time: 1 URLs not checked'])
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '.github', 'workflows', 'sitemap.yml')) as f:
+            limit = int(re.search(r'timeout-minutes: (\d+)', f.read()).group(1)) * 60
+        # The URL in progress at the deadline can still use all its tries.
+        one_url = sum(sitemap_check.RETRY_WAITS_S) + 3 * sitemap_check.TIMEOUT_S
+        self.assertLess(sitemap_check.DEADLINE_S + one_url + 120, limit)
+
     def test_stops_early_after_many_scattered_failures(self):
         paths = [f'{i}.html' for i in range(60)]
         for path in paths[::2]:
