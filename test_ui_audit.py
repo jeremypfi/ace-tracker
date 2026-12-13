@@ -6,7 +6,8 @@ Usage: uv run python test_ui_audit.py
 
 Accessibility: axe-core (vendored in test_vendor/, test-only, never deployed)
 scans each page in both themes. Problems listed in a11y_baseline.json are
-known; anything else fails. After fixing problems, or accepting a new one on
+known; anything else fails. axe can't judge text over gradients or overlapping
+layers and reports it as incomplete, so contrast there is not checked. After fixing problems, or accepting a new one on
 purpose, rewrite the file with ACE_A11Y_UPDATE=1 and review its diff.
 
 Size: each page type has a limit on its HTML and on everything it loads from
@@ -18,6 +19,9 @@ import os
 import unittest
 import urllib.parse
 
+from playwright.sync_api import expect
+
+import test_ui
 from test_ui import UITestCase, setUpModule, tearDownModule  # noqa: F401 (unittest runs both)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -43,10 +47,16 @@ STATES = {
     'dashboard-track-open': ('index.html#storm-row-fay', 'fay'),
     'history-year-open': ('history.html#atlantic&year=2025', None),
 }
+# What must be visible, so a state that stopped opening can't pass by hiding its content.
+OPENED = {
+    'dashboard-pacific': '#pacific',
+    'dashboard-track-open': '#trpanel-fay',
+    'history-year-open': '#yrpanel-atlantic-yr-2025',
+}
 
 # (HTML bytes, all same-origin bytes including the HTML). Set from the sizes
-# measured on 2026-12-13 (in the comments): the HTML may grow about 10%, and the
-# total by the same number of bytes, so a new library or image can't hide inside
+# measured on 2026-12-13 (in the comments): the HTML may grow 10-16%, and the
+# total by about the same number of bytes, so a new library or image can't hide inside
 # the big map files. Raise a limit on purpose, with the reason in the commit.
 # The fixture has few storms per season, so live pages are bigger than these.
 LIMITS = {
@@ -82,6 +92,8 @@ class TestAccessibility(AuditCase):
     def scan(self, state, theme):
         path, slug = STATES[state]
         page, _ = self.load(path, slug, color_scheme=theme)
+        if state in OPENED:
+            expect(page.locator(OPENED[state])).to_be_visible()
         page.add_script_tag(path=AXE)
         violations = page.evaluate('async () => (await axe.run(document)).violations'
                                    '.map(v => [v.id, v.nodes.map(n => n.target.join(" "))])')
@@ -102,6 +114,7 @@ class TestAccessibility(AuditCase):
                 key = f'{state} ({theme})'
                 with self.subTest(page=key):
                     found[key] = self.scan(state, theme)
+                    self.assertEqual(self.page_errors(), [])
                     self.context.close()
                     if UPDATE:
                         continue
@@ -119,15 +132,17 @@ class TestAccessibility(AuditCase):
 class TestPageSize(AuditCase):
 
     def test_pages_stay_within_their_size_limits(self):
-        from test_ui import site_dir
         for name, (path, slug) in PAGES.items():
             with self.subTest(page=name):
                 _, requested = self.load(path, slug)
+                self.assertEqual(self.page_errors(), [])  # open() starts a new log each page
                 self.context.close()
                 files = {urllib.parse.urlparse(u).path.lstrip('/') for u in requested
                          if u.startswith('http://127.0.0.1:')}
-                sizes = {f: os.path.getsize(os.path.join(site_dir(), f)) for f in files
-                         if os.path.isfile(os.path.join(site_dir(), f))}
+                site = test_ui.site_dir()
+                self.assertEqual([f for f in files if not os.path.isfile(os.path.join(site, f))], [],
+                                 f'{path} asks for files the site does not have')
+                sizes = {f: os.path.getsize(os.path.join(site, f)) for f in files}
                 html, total = sizes[path], sum(sizes.values())
                 if os.environ.get('ACE_SIZE_REPORT'):
                     print(f'{name}: html={html} total={total} files={sorted(sizes.items())}')

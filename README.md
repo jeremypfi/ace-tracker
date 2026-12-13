@@ -109,7 +109,8 @@ Generates in `data/`:
 
 ```bash
 python3 test_ace_tracker.py     # unit + smoke tests
-python3 test_ui.py              # browser tests (needs requirements-dev.txt + `playwright install chromium`)
+python3 test_ui.py              # browser tests (needs requirements-dev.txt + `playwright install chromium webkit`)
+python3 test_ui_audit.py        # accessibility and page-size checks
 python3 verify_pr.py            # unit tests + syntax check + a full live tracker run + browser tests
 ```
 
