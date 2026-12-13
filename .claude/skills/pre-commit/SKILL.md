@@ -13,7 +13,8 @@ uv run python verify_pr.py
 ```
 
 Runs the unit tests, a syntax check, a full tracker run, and the Playwright
-browser tests (`test_ui.py`) in one pass —
+browser tests (`test_ui.py` on Chromium and WebKit, then the accessibility and
+page-size checks in `test_ui_audit.py`) in one pass —
 prints `OK: ...` on success, or the full diagnostic output for whichever
 check failed. All unit tests must pass; the tracker run must generate
 every page in `data/` (`ACE_Dashboard.html`, `history.html`, `records.html`,

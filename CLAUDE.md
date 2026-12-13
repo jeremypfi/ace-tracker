@@ -17,9 +17,10 @@ Modules: `ace_data.py` (fetch, ACE math, domain constants), `ace_html.py` (page 
 uv run python verify_pr.py          # unit tests + syntax check + live tracker run + UI tests; required before a PR
 uv run python verify_pr.py --fast   # unit tests + syntax check only
 uv run python ace_tracker.py        # generates HTML files in data/
-uv run python test_ui.py            # browser tests only, against the offline fixture site
+uv run python test_ui.py            # browser tests only, against the offline fixture site (ACE_UI_BROWSER=webkit for WebKit)
+uv run python test_ui_audit.py      # accessibility and page-size checks on the same site
 uv venv --python 3.12 && uv pip install -r requirements.txt   # one-time setup; 3.13+ unsupported
-uv pip install -r requirements-dev.txt && uv run python -m playwright install chromium   # one-time, for test_ui.py
+uv pip install -r requirements-dev.txt && uv run python -m playwright install chromium webkit   # one-time, for test_ui.py
 ```
 
 ## Testing
@@ -27,6 +28,7 @@ uv pip install -r requirements-dev.txt && uv run python -m playwright install ch
 - Use `unittest` in `test_ace_tracker.py` for logic, calculations and generated HTML strings.
 - Use Playwright (`test_ui.py`) only for behavior that needs a real browser and JS: tab switching, track maps, share buttons, toggles, phone layout, the no-JS fallback.
 - `test_ui.py` runs against `ui_fixture_site.py`: the whole site built offline from `fixtures/` with the clock frozen at 2026-10-11 15:00 UTC (Isaias and Rachel post-tropical; Simon active in the Pacific, Kyle in the Atlantic with no NHC GIS layers). Tests may name those storms. Add new fixture storms there, not live data.
+- `test_ui_audit.py` runs axe-core (vendored in `test_vendor/`, never deployed) on every page type in both themes. `a11y_baseline.json` holds the known problems; only new ones fail. Rewrite it with `ACE_A11Y_UPDATE=1` after fixes and review the diff. It also limits each page type's size (`LIMITS`); raise a limit only on purpose.
 
 ## Repository Rules
 

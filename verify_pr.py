@@ -17,12 +17,13 @@ Usage:
 import argparse
 import importlib.util
 import io
+import os
 import py_compile
 import subprocess
 import sys
 import unittest
 
-CORE_MODULES = ["ace_data.py", "ace_html.py", "ace_feeds.py", "ace_cards.py", "ace_assets.py", "ace_storm_pages.py", "ace_tracker.py", "smoke_test.py", "freshness_check.py", "ui_fixture_site.py", "test_ui.py"]
+CORE_MODULES = ["ace_data.py", "ace_html.py", "ace_feeds.py", "ace_cards.py", "ace_assets.py", "ace_storm_pages.py", "ace_tracker.py", "smoke_test.py", "freshness_check.py", "ui_fixture_site.py", "test_ui.py", "test_ui_audit.py"]
 
 
 def check_unit_tests():
@@ -64,10 +65,12 @@ def check_tracker_run():
 def check_ui_tests():
     if importlib.util.find_spec("playwright") is None:
         return False, ("Playwright is not installed. One-time setup:\n"
-                       "  uv pip install -r requirements-dev.txt && uv run python -m playwright install chromium")
-    proc = subprocess.run([sys.executable, "test_ui.py"], capture_output=True, text=True, timeout=300)
-    if proc.returncode != 0:
-        return False, proc.stdout + proc.stderr
+                       "  uv pip install -r requirements-dev.txt && uv run python -m playwright install chromium webkit")
+    for script, browser in (("test_ui.py", "chromium"), ("test_ui.py", "webkit"), ("test_ui_audit.py", "chromium")):
+        proc = subprocess.run([sys.executable, script], capture_output=True, text=True, timeout=300,
+                              env={**os.environ, "ACE_UI_BROWSER": browser, "ACE_A11Y_UPDATE": "0"})
+        if proc.returncode != 0:
+            return False, f"{script} on {browser}:\n{proc.stdout}{proc.stderr}"
     return True, "UI tests passed"
 
 

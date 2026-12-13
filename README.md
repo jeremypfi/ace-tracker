@@ -109,7 +109,8 @@ Generates in `data/`:
 
 ```bash
 python3 test_ace_tracker.py     # unit + smoke tests
-python3 test_ui.py              # browser tests (needs requirements-dev.txt + `playwright install chromium`)
+python3 test_ui.py              # browser tests (needs requirements-dev.txt + `playwright install chromium webkit`)
+python3 test_ui_audit.py        # accessibility and page-size checks
 python3 verify_pr.py            # unit tests + syntax check + a full live tracker run + browser tests
 ```
 
@@ -137,7 +138,10 @@ ace-tracker/
 ├── ace_cards.py            # Live season share card (og/season-<hash>.png, drawn with Pillow)
 ├── ace_tracker.py          # CLI entrypoint — wires the modules above together
 ├── test_ace_tracker.py     # unit + smoke tests
-├── test_ui.py              # Playwright browser tests against the fixture site
+├── test_ui.py              # Playwright browser tests against the fixture site (Chromium and WebKit)
+├── test_ui_audit.py        # Accessibility and page-size checks on the fixture site
+├── a11y_baseline.json      # Known accessibility problems; only new ones fail
+├── test_vendor/            # Test-only axe-core with its license; never deployed
 ├── ui_fixture_site.py      # Builds the whole site offline from fixtures/ for test_ui.py
 ├── fixtures/               # Saved NHC feeds + HURDAT2 snippet for offline fetcher tests
 ├── verify_pr.py            # Consolidated PR check: tests + syntax check + a live tracker run + UI tests
