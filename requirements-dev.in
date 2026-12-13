@@ -1,4 +1,4 @@
 # Test tools on top of the locked site dependencies (see requirements.in).
 -r requirements.txt
 coverage==7.18.0
-playwright==1.65.1
+playwright==1.65.3
