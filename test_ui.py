@@ -2,7 +2,10 @@
 """Browser tests for behavior that needs real JS (#47). See CLAUDE.md > Testing.
 
 Usage: uv run python test_ui.py        (one-time: uv pip install -r requirements-dev.txt
-                                         && uv run python -m playwright install chromium)
+                                         && uv run python -m playwright install chromium webkit)
+
+ACE_UI_BROWSER=webkit runs the same tests on WebKit (Safari's engine);
+verify_pr.py and CI run both.
 
 Pages come from ui_fixture_site.py: the 2026-10-11 fixture season, built
 offline into a temp dir and served on localhost. The browser never reaches
@@ -16,6 +19,7 @@ import http.server
 import json
 import re
 import os
+import sys
 import tempfile
 import threading
 import time
@@ -34,6 +38,13 @@ BASEMAP_STYLE = json.dumps({
 })
 PHONE = {'width': 390, 'height': 844}
 GL_DRIVER_NOISE = 'GL Driver Message'
+BROWSER = os.environ.get('ACE_UI_BROWSER', 'chromium')
+# Safari on macOS skips buttons on a plain Tab; Option+Tab reaches them.
+TAB = 'Alt+Tab' if BROWSER == 'webkit' and sys.platform == 'darwin' else 'Tab'
+# WebKit can't grant clipboard permissions, so there the page writes to a stand-in.
+FAKE_CLIPBOARD = """Object.defineProperty(navigator, 'clipboard', {value: {
+    writeText: t => { window._clip = t; return Promise.resolve(); },
+    readText: () => Promise.resolve(window._clip)}});"""
 
 _site = _server = _pw = _browser = None
 
@@ -46,7 +57,12 @@ def setUpModule():
     _server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler)
     threading.Thread(target=_server.serve_forever, daemon=True).start()
     _pw = sync_playwright().start()
-    _browser = _pw.chromium.launch()
+    _browser = getattr(_pw, BROWSER).launch()
+
+
+def site_dir():
+    """Where the fixture site was built, for tests that read its files."""
+    return _site.name
 
 
 def tearDownModule():
@@ -406,8 +422,8 @@ class TestLocationInput(UITestCase):
         picks = page.locator('#loc-picks .loc-pick')
         expect(picks).to_have_count(3)
         expect(picks.first).to_be_focused()
-        page.keyboard.press('Tab')
-        page.keyboard.press('Tab')
+        page.keyboard.press(TAB)
+        page.keyboard.press(TAB)
         expect(picks.nth(2)).to_have_text('Springfield, Missouri')
         page.keyboard.press('Enter')
         expect(page.locator('#loc-msg')).to_have_text('Showing Springfield, Missouri.')
@@ -790,8 +806,13 @@ class TestHistoryLinks(UITestCase):
 
 class TestShareButtons(UITestCase):
 
+    def open_with_clipboard(self):
+        if BROWSER == 'webkit':
+            return self.open(init_script=FAKE_CLIPBOARD)
+        return self.open(permissions=['clipboard-read', 'clipboard-write'])
+
     def test_storm_link_copies_to_clipboard(self):
-        page = self.open(permissions=['clipboard-read', 'clipboard-write'])
+        page = self.open_with_clipboard()
         btn = page.locator('#storm-row-fay .storm-share-btn')
         btn.click()
         expect(btn).to_have_text('✓')  # set once the async clipboard write resolves
@@ -799,7 +820,7 @@ class TestShareButtons(UITestCase):
                          f'http://127.0.0.1:{_server.server_port}/index.html#storm-row-fay')
 
     def test_record_share_uses_clipboard_on_desktop(self):
-        page = self.open(permissions=['clipboard-read', 'clipboard-write'])
+        page = self.open_with_clipboard()
         btn = page.locator('#atlantic .rip-share-btn').first
         btn.click()
         expect(btn).to_have_text('✓')
