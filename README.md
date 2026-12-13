@@ -20,7 +20,7 @@ Tracks Accumulated Cyclone Energy (ACE) for Atlantic and Eastern Pacific hurrica
 | What Is ACE? (explainer + calculator) | https://aceofcanes.com/what-is-ace.html |
 | JSON API & RSS docs | https://aceofcanes.com/api.html |
 
-Rebuilt hourly May–November and every 3 hours December–April. Hurricane seasons: Eastern Pacific May 15 – Nov 30, Atlantic Jun 1 – Nov 30. Each basin shows when its storm data is from ("Best-track data as of …"), which can lag the page build by a few hours; the build time is in the footer.
+Scheduled to rebuild hourly May–November and every 3 hours December–April. GitHub skips many scheduled runs, so off-season expect about two rebuilds a day. Hurricane seasons: Eastern Pacific May 15 – Nov 30, Atlantic Jun 1 – Nov 30. Each basin shows when its storm data is from ("Best-track data as of …"), which can lag the page build by a few hours; the build time is in the footer.
 
 ---
 
@@ -158,7 +158,7 @@ ace-tracker/
 │   ├── workflows/
 │   │   ├── tests.yml       # CI: runs tests on push/PR (Python 3.11, 3.12)
 │   │   ├── publish.yml     # Scheduled: generates, smoke-tests and deploys the dashboard hourly in season
-│   │   └── freshness.yml   # Hourly: starts a missed publish; opens/closes a site-alert issue if the site goes stale
+│   │   └── freshness.yml   # Hourly: starts a missed publish (site over 2 h old in season, 12 h off-season); opens/closes a site-alert issue if it goes stale (5 h / 30 h)
 │   ├── dependabot.yml      # Automated dependency updates
 │   └── CODEOWNERS          # @jeremypfi must approve all PRs
 ├── SECURITY.md

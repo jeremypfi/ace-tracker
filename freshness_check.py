@@ -19,13 +19,18 @@ BIN_TO_BASIN = {'AT': 'atlantic', 'EP': 'pacific', 'CP': 'pacific'}
 # Post-tropical storms linger in CurrentStorms.json after the final advisory,
 # and their best track stops; same rule as ace_data.NHC_NOT_ACTIVE_CLASSIFICATIONS.
 NOT_ACTIVE = {'PTC'}
-# Publish runs hourly in season (May 15-Nov 30) and every 3 h otherwise;
-# GitHub can delay scheduled runs, so allow a few missed runs before alerting.
-MAX_PUBLISH_AGE_H = {True: 5, False: 10}
-# GitHub runs only a fraction of the hourly publish crons (Oct 2026: 4-5 a day,
-# gaps up to 8 h), so the hourly freshness check starts a publish itself once
-# the site is two runs behind, well before the alert threshold above.
-REPUBLISH_AFTER_H = {True: 2, False: 6}
+# Publish is scheduled hourly in season (May 15-Nov 30) and every 3 h
+# otherwise, but GitHub skips many scheduled runs. Alert only on a gap longer
+# than that causes by itself. Off-season (Dec 1-12, 2026, every run succeeding)
+# the longest was 19.2 h, and replaying those days with the 12 h limit below
+# gives 26.2 h. Little on the site changes then.
+# Keys: in season / off-season.
+MAX_PUBLISH_AGE_H = {True: 5, False: 30}
+# GitHub runs only a fraction of the publish crons (Oct 2026: 4-5 a day with
+# gaps up to 8 h; Dec 2026: about 2 a day), so this check, also scheduled
+# hourly, starts a publish itself once the site falls this far behind, well
+# before the alert threshold above.
+REPUBLISH_AFTER_H = {True: 2, False: 12}
 # Best-track data lags real time by up to ~12 h; past this with an active
 # storm in the basin, the data feed itself is stuck.
 MAX_DATA_AGE_H = 18
