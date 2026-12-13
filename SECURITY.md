@@ -41,13 +41,13 @@ This project is a hurricane tracking tool that:
 
 ## Dependencies
 
-This project relies on third-party Python packages (see `requirements.txt`):
+This project relies on third-party Python packages (see `requirements.in`; `requirements.txt` is the lockfile with the exact version and hashes of every package):
 - `tropycal` — hurricane data library (HURDAT2 + NHC best track)
 - `shapely`, `cartopy` — geographic calculations (via Tropycal)
 - `pillow` — share-card images
-- `setuptools>=84.1.0,<85` — floor for GHSA-xmj3-9gf7-h52w; cap kept from the old Tropycal `pkg_resources` dependency
+- `setuptools` (below 85) — floor covers GHSA-xmj3-9gf7-h52w; cap kept from the old Tropycal `pkg_resources` dependency
 
-Dependency updates are automated via Dependabot (weekly, grouped minor/patch PRs for Python packages and GitHub Actions). CodeQL code scanning runs on every push and pull request and weekly (Python and workflow files); secret scanning and push protection are on.
+CI and the publish workflow install only from the lockfiles, with hash checking, and every GitHub Action is pinned to a commit. Dependency updates are automated via Dependabot (weekly, grouped minor/patch PRs for Python packages and GitHub Actions). CodeQL code scanning runs on every push and pull request and weekly (Python and workflow files); secret scanning and push protection are on.
 
 **Security best practice:** Always install from official sources:
 ```bash
@@ -90,4 +90,4 @@ The license provides the software "as is" without warranty.
 
 ---
 
-**Last Updated:** November 14, 2026
+**Last Updated:** December 13, 2026
