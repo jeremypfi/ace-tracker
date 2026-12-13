@@ -375,19 +375,6 @@ def _data_as_of_html(data_as_of, outlook_issued=''):
     return f'<p class="data-asof">{" &nbsp;·&nbsp; ".join(parts)}</p>'
 
 
-def _stale_data_banner_html():
-    """Warning banner shown when live data was unavailable and the dashboard
-    is falling back to placeholder data (see BACKUP_DATA, #98)."""
-    return (
-        '<div class="nhc-alert">'
-        '<div class="nhc-alert-hdr">⚠ Live storm data is temporarily unavailable</div>'
-        '<div class="nhc-dist-desc">Showing placeholder data for this season — '
-        'named storms and ACE totals below are not current. Check back shortly.</div>'
-        '</div>'
-    )
-
-
-
 def _developing_alert_html(systems):
     """Banner for depressions and potential tropical cyclones under NHC
     advisories: they have left the outlook but could still become named storms."""
@@ -823,7 +810,6 @@ def render_dashboard_html(payloads, share_image=None, share_alt=None):
         disturbances   = bd['disturbances']
         nhc_alert      = (_developing_alert_html(bd.get('developing_systems'))
                           + _nhc_alert_html(disturbances))
-        stale_banner   = _stale_data_banner_html() if bd['is_backup'] else ''
 
         ace_pace = bd['ace_pace']
         pace_section = _ace_pace_html(ace_pace, basin_key)
@@ -834,7 +820,6 @@ def render_dashboard_html(payloads, share_image=None, share_alt=None):
     <div class="basin-card{' active' if not sections else ''}" id="{basin_key}">
       <h2>{html_escape(bd['basin_name'])} — {current_year} Season</h2>
       {_season_progress_html(basin_key, current_year)}
-      {stale_banner}
       {nhc_alert}
       {_data_as_of_html(bd['data_as_of'], disturbances[0]['issued'] if disturbances else '')}
       {stats_grid}
@@ -1298,8 +1283,7 @@ def generate_history_html(basin_data, page_slugs=None):
             continue
         basin = BASINS[bd['basin_key']]
         current = bd['current']
-        yearly_totals = bd['yearly_totals']
-        yearly_stats = bd.get('yearly_stats')
+        yearly_stats = bd['yearly_stats']
         current_year = current['year']
         normal = basin['normal_ace']
 
@@ -1313,23 +1297,15 @@ def generate_history_html(basin_data, page_slugs=None):
 
         # Build per-year data from yearly_stats (HURDAT2 historical)
         years_data = {}
-        if yearly_stats:
-            for year, stats in yearly_stats.items():
-                years_data[year] = {
-                    'ace': round(stats['ace'], 1),
-                    'named': stats['named_storms'],
-                    'hurricanes': stats['hurricanes'],
-                    'majors': stats['major_hurricanes'],
-                    'leader': stats.get('ace_leader') or '—',
-                    'storms_list': stats.get('storms_list', []),
-                }
-        else:
-            for year, ace in yearly_totals.items():
-                years_data[year] = {
-                    'ace': round(ace, 1),
-                    'named': '—', 'hurricanes': '—', 'majors': '—', 'leader': '—',
-                    'storms_list': [],
-                }
+        for year, stats in yearly_stats.items():
+            years_data[year] = {
+                'ace': round(stats['ace'], 1),
+                'named': stats['named_storms'],
+                'hurricanes': stats['hurricanes'],
+                'majors': stats['major_hurricanes'],
+                'leader': stats.get('ace_leader') or '—',
+                'storms_list': stats.get('storms_list', []),
+            }
 
         # Override current year with live data (more up-to-date than HURDAT2)
         details = current.get('storm_details', {})
@@ -1404,9 +1380,6 @@ def generate_history_html(basin_data, page_slugs=None):
             if is_top5:
                 row_cls += ' row-top5'
             active_label = ' <span class="active-dot" title="Season in progress">&#9679;</span>' if is_active else ''
-            named_v = d['named'] if d['named'] != '—' else 0
-            hurr_v = d['hurricanes'] if d['hurricanes'] != '—' else 0
-            major_v = d['majors'] if d['majors'] != '—' else 0
             yr_key = f'{bd["basin_key"]}-yr-{year}'
             storm_list_html = _year_storm_list_html(d.get('storms_list', []), report_urls,
                                                     (page_slugs or {}).get((bd['basin_key'], year)))
@@ -1422,9 +1395,9 @@ def generate_history_html(basin_data, page_slugs=None):
                 f'<td data-v="{ace:.4f}"><b>{ace:.1f}</b>{prelim_html if is_active else ""}<div class="ace-bar"><div class="ace-bar-fill" style="width:{ace_bar_pct}%"></div></div></td>'
                 f'<td data-v="{pct}">{pct}%</td>'
                 f'<td data-v="{_csort(bc)}"><span class="badge badge-{bc}">{classification}</span></td>'
-                f'<td data-v="{named_v}">{d["named"]}</td>'
-                f'<td data-v="{hurr_v}">{d["hurricanes"]}</td>'
-                f'<td data-v="{major_v}">{d["majors"]}</td>'
+                f'<td data-v="{d["named"]}">{d["named"]}</td>'
+                f'<td data-v="{d["hurricanes"]}">{d["hurricanes"]}</td>'
+                f'<td data-v="{d["majors"]}">{d["majors"]}</td>'
                 f'<td data-v="{html_escape(str(d["leader"]))}">{html_escape(str(d["leader"]))}</td>'
                 f'<td data-v="{rank}">#{rank}&nbsp;/&nbsp;{total_seasons}</td>'
                 f'</tr>'
@@ -2286,7 +2259,7 @@ API_V1_FIELDS = (
     ('basins.&lt;basin&gt;.name', 'string', 'Display name of the basin.'),
     ('basins.&lt;basin&gt;.year', 'integer', 'Season year.'),
     ('basins.&lt;basin&gt;.preseason', 'boolean', '<code>true</code> before the season has any named storm.'),
-    ('basins.&lt;basin&gt;.is_backup_data', 'boolean', '<code>true</code> when the live fetch failed and the numbers are a stored fallback.'),
+    ('basins.&lt;basin&gt;.is_backup_data', 'boolean', 'Always <code>false</code>. Kept for compatibility: a build without live NOAA data is never published.'),
     ('basins.&lt;basin&gt;.data_as_of', 'string', 'Time of the latest storm data point, ISO 8601 UTC. Can be empty.'),
     ('basins.&lt;basin&gt;.ace_total', 'number', 'Season ACE so far, 2 decimals.'),
     ('basins.&lt;basin&gt;.normal_ace', 'number', '1991–2020 average season ACE for the basin.'),

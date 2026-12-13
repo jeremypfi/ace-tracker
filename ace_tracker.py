@@ -33,7 +33,6 @@ from ace_data import (
     ensure_unique_page_slugs,
     get_completed_seasons,
     STORM_PAGES_FIRST_YEAR,
-    BACKUP_DATA,
     START_YEAR,
     _tropycal_basin_name,
     _build_track_dataset,
@@ -75,7 +74,20 @@ CARD_CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "card_cach
 # PROCESS A BASIN
 # ===============================================================================
 
+def check_history(basin_key, historical_storms, current_year):
+    """Every finished season since START_YEAR had storms, so one without any
+    means the history did not load. Raises, which stops the publish."""
+    have = {s['year'] for s in historical_storms or []}
+    missing = [str(y) for y in range(START_YEAR, current_year) if y not in have]
+    if missing:
+        raise RuntimeError(f"Incomplete {basin_key} history: no storms for {', '.join(missing)}")
+
+
 def process_basin(basin_key):
+    """One basin's data for the pages. Any failed data read raises, at any
+    time of year: the run stops before anything is written or deployed, and
+    the last good site stays up. Publishing a fallback instead is how a NOAA
+    HURDAT2 formatting glitch went unnoticed for days in Sept 2026."""
     basin = BASINS[basin_key]
 
     print("\n" + "=" * 50)
@@ -86,40 +98,17 @@ def process_basin(basin_key):
     # and get_current_season (latest season) — both used to fetch/parse the
     # same basin data independently, doubling the network + parse time per run.
     tropycal_basin = _tropycal_basin_name(basin_key)
-    try:
-        print(f"Loading {tropycal_basin} data via Tropycal (shared across historical + current season)...")
-        shared_dataset = _build_track_dataset(basin_key)
-    except Exception as e:
-        logger.warning(f"Could not build shared TrackDataset for {basin_key}: {e}")
-        shared_dataset = None
-
-    # A dataset-build failure during the active season means we have no way
-    # to get real current-season data. Continuing on would silently overwrite
-    # the live dashboard with an empty/fallback season (this is exactly how
-    # a NOAA HURDAT2 formatting glitch went unnoticed for days in Sept 2026 —
-    # every layer caught the exception and substituted zeros). Fail the run
-    # instead and leave the last known-good dashboard in place.
+    print(f"Loading {tropycal_basin} data via Tropycal (shared across historical + current season)...")
+    shared_dataset = _build_track_dataset(basin_key)
     today = datetime.now(timezone.utc).date()
-    season_start_month, season_start_day = (6, 1) if basin_key == 'atlantic' else (5, 15)
-    season_start = datetime(today.year, season_start_month, season_start_day).date()
-    season_end = datetime(today.year, 11, 30).date()
-    if shared_dataset is None and season_start <= today <= season_end:
-        raise RuntimeError(
-            f"Failed to build TrackDataset for {basin_key} during its active season "
-            f"({season_start} to {season_end}) — refusing to publish empty/fallback "
-            f"data over the live dashboard.")
 
     # Get historical data
     historical_storms = parse_hurdat2(basin_key, dataset=shared_dataset)
 
-    if historical_storms:
-        yearly_totals = calculate_yearly_totals(historical_storms)
-        yearly_stats = calculate_yearly_stats(historical_storms)
-        ace_pace = calculate_ace_pace(historical_storms, basin_key)
-    else:
-        yearly_totals = BACKUP_DATA[basin_key]['yearly_totals']
-        yearly_stats = None
-        ace_pace = None
+    check_history(basin_key, historical_storms, today.year)
+    yearly_totals = calculate_yearly_totals(historical_storms)
+    yearly_stats = calculate_yearly_stats(historical_storms)
+    ace_pace = calculate_ace_pace(historical_storms, basin_key)
 
     # Get current season
     current = get_current_season(basin_key, dataset=shared_dataset)
@@ -128,10 +117,8 @@ def process_basin(basin_key):
     # pages, or every link shared during the season 404s (#158). Off-season
     # the dashboard still shows last season, so this is empty until the new
     # season gets its first storm or its start date.
-    completed_seasons = []
-    if shared_dataset is not None:
-        completed_seasons = get_completed_seasons(
-            shared_dataset, [y for y in range(STORM_PAGES_FIRST_YEAR, today.year) if y != current['year']])
+    completed_seasons = get_completed_seasons(
+        shared_dataset, [y for y in range(STORM_PAGES_FIRST_YEAR, today.year) if y != current['year']])
 
     # Generate insights
     insights = generate_insights(basin_key, current, yearly_totals, historical_storms, yearly_stats)
@@ -229,7 +216,7 @@ def write_storm_pages(payloads, output_folder, generated_at=None, card_cache=Non
     published = []
     used = {}  # cached card name -> True if copied, False if drawn this run
     for p in payloads:
-        if p['preseason'] or p['is_backup']:
+        if p['preseason']:
             continue
         ok = []
         for s in p['storms']:
@@ -318,8 +305,7 @@ def main():
     # basins' live data is in, so this extra NHC request never competes
     # with the current-season and forecast-track downloads.
     for result in basin_results:
-        storms = result.get('historical_storms')
-        result['tcr_reports'] = fetch_tcr_reports(storms, result['basin_key']) if storms else {}
+        result['tcr_reports'] = fetch_tcr_reports(result['historical_storms'], result['basin_key'])
 
     # Generate HTML pages
     if basin_results:

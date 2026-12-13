@@ -40,7 +40,7 @@ def build_api_v1(payloads, generated_at=None):
             'name': p['basin_name'],
             'year': p['year'],
             'preseason': p['preseason'],
-            'is_backup_data': p['is_backup'],
+            'is_backup_data': False,  # v1 contract: kept, but no fallback data exists any more
             'data_as_of': p['data_as_of'],
             'ace_total': round(p['ace_total'], 2),
             'normal_ace': p['normal_ace'],
