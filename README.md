@@ -147,6 +147,7 @@ ace-tracker/
 ├── verify_pr.py            # Consolidated PR check: tests + syntax check + a live tracker run + UI tests
 ├── smoke_test.py           # Pre-deploy structural checks on the built data/ folder
 ├── freshness_check.py      # Live-site staleness check behind the site-alert issue
+├── sitemap_check.py        # Daily check that every sitemap URL answers and is its own canonical
 ├── requirements.in         # Direct dependencies: edit this one
 ├── requirements.txt        # Lockfile generated from it: exact versions and hashes for every package
 ├── requirements-dev.in     # Test tools (coverage, Playwright)
@@ -165,7 +166,8 @@ ace-tracker/
 │   ├── workflows/
 │   │   ├── tests.yml       # CI: runs tests on push/PR (Python 3.11, 3.12)
 │   │   ├── publish.yml     # Scheduled: generates, smoke-tests and deploys the dashboard hourly in season
-│   │   └── freshness.yml   # Hourly: starts a missed publish (site over 2 h old in season, 12 h off-season); opens/closes a site-alert issue if it goes stale (5 h / 30 h)
+│   │   ├── freshness.yml   # Hourly: starts a missed publish (site over 2 h old in season, 12 h off-season); opens/closes a site-alert issue if it goes stale (5 h / 30 h)
+│   │   └── sitemap.yml     # Daily: every live sitemap URL returns 200 with its own canonical
 │   ├── dependabot.yml      # Automated dependency updates
 │   └── CODEOWNERS          # @jeremypfi must approve all PRs
 ├── SECURITY.md

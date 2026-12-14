@@ -23,7 +23,7 @@ import subprocess
 import sys
 import unittest
 
-CORE_MODULES = ["ace_data.py", "ace_html.py", "ace_feeds.py", "ace_cards.py", "ace_assets.py", "ace_storm_pages.py", "ace_tracker.py", "smoke_test.py", "freshness_check.py", "ui_fixture_site.py", "test_ui.py", "test_ui_audit.py"]
+CORE_MODULES = ["ace_data.py", "ace_html.py", "ace_feeds.py", "ace_cards.py", "ace_assets.py", "ace_storm_pages.py", "ace_tracker.py", "smoke_test.py", "freshness_check.py", "sitemap_check.py", "ui_fixture_site.py", "test_ui.py", "test_ui_audit.py"]
 
 
 def check_unit_tests():
